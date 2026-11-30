@@ -2,13 +2,20 @@ const { body, validationResult } = require('express-validator');
 
 const validateAuth = async (req, res, next) => {
   try {
-    // Login validation
+    // Login validation (supports both email and username)
     if (req.path === '/login') {
       await Promise.all([
         body('email')
-          .isEmail()
-          .normalizeEmail()
-          .withMessage('Please provide a valid email address')
+          .optional()
+          .trim()
+          .notEmpty()
+          .withMessage('Please provide a valid email or username')
+          .run(req),
+        body('username')
+          .optional()
+          .trim()
+          .notEmpty()
+          .withMessage('Please provide a valid username')
           .run(req),
         body('password')
           .isLength({ min: 6 })

@@ -31,21 +31,15 @@ const validateBooking = async (req, res, next) => {
 
       body('eventType')
         .trim()
-        .isIn([
-          'wedding', 'pre-wedding', 'engagement', 'birthday', 'maternity', 'baby-shoot', 'portrait', 'event',
-          'reel-shoot', 'promotional-video', 'music-video', 'video-editing', 'cinematography', 'commercial',
-          'logo-design', 'wedding-invitation', 'banner-design', 'branding-deck',
-          'web-development', 'digital-marketing', 'seo-optimization', 'social-media-management',
-          'other'
-        ])
-        .withMessage('Please select a valid service or event type')
+        .notEmpty()
+        .withMessage('Please select or specify a valid service or event type')
+        .isLength({ max: 150 })
+        .withMessage('Service type cannot exceed 150 characters')
         .run(req),
 
       body('category')
         .optional()
         .trim()
-        .isIn(['photography', 'video-reels', 'design-creative', 'digital-services', 'other'])
-        .withMessage('Please select a valid category')
         .run(req),
 
       body('eventDate')
@@ -71,8 +65,6 @@ const validateBooking = async (req, res, next) => {
       body('eventDuration')
         .optional()
         .trim()
-        .isIn(['Half Day', 'Full Day', '2 Days', '3 Days', 'Custom'])
-        .withMessage('Please select a valid duration')
         .run(req),
 
       body('guestCount')

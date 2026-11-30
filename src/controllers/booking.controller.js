@@ -8,15 +8,11 @@ const emailService = require('../services/email.service');
 
 // Helper to determine category from eventType
 const getCategoryForType = (eventType) => {
-  const photoTypes = ['wedding', 'pre-wedding', 'engagement', 'birthday', 'maternity', 'baby-shoot', 'portrait', 'event'];
-  const videoTypes = ['reel-shoot', 'promotional-video', 'music-video', 'video-editing', 'cinematography', 'commercial'];
-  const designTypes = ['logo-design', 'wedding-invitation', 'banner-design', 'branding-deck'];
-  const digitalTypes = ['web-development', 'digital-marketing', 'seo-optimization', 'social-media-management'];
-
-  if (photoTypes.includes(eventType)) return 'photography';
-  if (videoTypes.includes(eventType)) return 'video-reels';
-  if (designTypes.includes(eventType)) return 'design-creative';
-  if (digitalTypes.includes(eventType)) return 'digital-services';
+  if (!eventType) return 'photography';
+  const lower = eventType.toLowerCase();
+  if (lower.includes('drone') || lower.includes('video') || lower.includes('reel') || lower.includes('cinemat') || lower.includes('film') || lower.includes('teaser')) return 'videography';
+  if (lower.includes('web') || lower.includes('seo') || lower.includes('digital') || lower.includes('app') || lower.includes('software')) return 'digital';
+  if (lower.includes('design') || lower.includes('logo') || lower.includes('brand') || lower.includes('print') || lower.includes('album') || lower.includes('invitation')) return 'design';
   return 'photography';
 };
 
@@ -117,7 +113,7 @@ exports.getAllBookings = asyncHandler(async (req, res, next) => {
     .limit(parseInt(limit))
     .populate('service', 'name price category')
     .populate('client', 'name email phone')
-    .populate('claimedBy', 'name email phone')
+    .populate('claimedBy', 'name email phone payoutDetails')
     .populate('assignedTo', 'name email');
 
   const total = await Booking.countDocuments(filter);
@@ -468,9 +464,14 @@ exports.acceptQuotation = asyncHandler(async (req, res, next) => {
   order.assignedTo = quote.provider;
   order.claimedAt = now;
   order.status = 'confirmed';
-  order.totalPrice = quote.quotedPrice;
-  order.platformFee = quote.platformFee;
-  order.freelancerPayout = quote.providerEarnings;
+  const selling = order.sellingPrice || order.totalPrice || order.budget || quote.quotedPrice;
+  order.sellingPrice = selling;
+  order.totalPrice = selling;
+  order.creatorCost = quote.quotedPrice;
+  order.freelancerPayout = quote.quotedPrice;
+  order.platformFee = Math.max(0, selling - quote.quotedPrice);
+  order.netMargin = Math.max(0, selling - quote.quotedPrice - (order.expenses || 0));
+  order.creatorPayoutStatus = 'pending';
 
   order.notes.push({
     content: `Quotation accepted! Provider ${quote.providerName} confirmed for ₹${quote.quotedPrice.toLocaleString()}. Both contact numbers unlocked.`,
@@ -563,6 +564,11 @@ exports.completeOrder = asyncHandler(async (req, res, next) => {
   }
 
   order.status = 'completed';
+  if (order.fulfillmentType === 'in_house') {
+    order.creatorPayoutStatus = 'not_applicable';
+  } else if (order.claimedBy && (order.creatorCost || order.freelancerPayout) > 0) {
+    order.creatorPayoutStatus = 'eligible';
+  }
   order.notes.push({
     content: `Order marked as completed by ${req.user.name} (${req.user.role}).`,
     addedBy: req.user._id,
@@ -651,21 +657,35 @@ exports.getMarketplaceStats = asyncHandler(async (req, res, next) => {
 // 10. Launch order to Creator Marketplace (Admin Only)
 exports.launchOrderToMarketplace = asyncHandler(async (req, res, next) => {
   const { id } = req.params;
-  const { expiryHours, budget, notes } = req.body;
+  const { expiryHours, budget, targetCreatorPayout, advancePercent, notes } = req.body;
 
   const booking = await Booking.findById(id);
   if (!booking) {
     return next(new ApiError(404, 'Booking order not found'));
   }
 
-  // Allow admin to adjust budget or platform commission if desired before launching
-  if (budget) {
-    booking.budget = Number(budget);
-    booking.totalPrice = Number(budget);
-    const rate = booking.commissionRate !== undefined ? Number(booking.commissionRate) : 10;
-    booking.platformFee = Math.round((booking.totalPrice * rate) / 100);
-    booking.freelancerPayout = Math.max(0, booking.totalPrice - booking.platformFee);
+  const selling = Number(budget) || booking.totalPrice || booking.budget || 0;
+  booking.sellingPrice = selling;
+  booking.totalPrice = selling;
+  booking.budget = selling;
+  if (advancePercent !== undefined) {
+    booking.advancePercent = Math.min(100, Math.max(0, Number(advancePercent)));
   }
+
+  if (targetCreatorPayout) {
+    booking.targetCreatorPayout = Number(targetCreatorPayout);
+    booking.freelancerPayout = Number(targetCreatorPayout);
+    booking.platformFee = Math.max(0, selling - Number(targetCreatorPayout));
+  } else {
+    const rate = booking.commissionRate !== undefined ? Number(booking.commissionRate) : 10;
+    booking.platformFee = Math.round((selling * rate) / 100);
+    booking.freelancerPayout = Math.max(0, selling - booking.platformFee);
+    booking.targetCreatorPayout = booking.freelancerPayout;
+  }
+
+  booking.netMargin = Math.max(0, selling - (booking.freelancerPayout || 0) - (booking.expenses || 0));
+  booking.fulfillmentType = 'creator_network';
+  booking.creatorPayoutStatus = 'pending';
 
   const hours = expiryHours ? Number(expiryHours) : (booking.expiryHours || 24);
   booking.expiryHours = hours;
@@ -696,5 +716,251 @@ exports.launchOrderToMarketplace = asyncHandler(async (req, res, next) => {
 
   res.status(200).json(
     ApiResponse.success(booking, 'Order successfully approved and launched to Creator Dashboard!')
+  );
+});
+
+// 11. Fulfill Order In-House (Admin / Internal Core Team)
+exports.fulfillInHouse = asyncHandler(async (req, res, next) => {
+  const { id } = req.params;
+  const { assignedTo, expenses = 0, advancePercent, internalNotes } = req.body;
+
+  const booking = await Booking.findById(id);
+  if (!booking) {
+    return next(new ApiError(404, 'Booking order not found'));
+  }
+
+  const selling = booking.totalPrice || booking.budget || 0;
+  const directExpenses = Number(expenses) || 0;
+  const margin = Math.max(0, selling - directExpenses);
+
+  booking.fulfillmentType = 'in_house';
+  booking.status = 'confirmed';
+  booking.adminApproved = true;
+  booking.isLaunched = false; // Never exposed to external creator marketplace
+  booking.sellingPrice = selling;
+  booking.expenses = directExpenses;
+  booking.creatorCost = 0;
+  booking.netMargin = margin;
+  booking.creatorPayoutStatus = 'not_applicable';
+  if (advancePercent !== undefined) {
+    booking.advancePercent = Math.min(100, Math.max(0, Number(advancePercent)));
+  }
+  booking.assignedTo = assignedTo || req.user._id;
+  booking.claimedBy = assignedTo || req.user._id;
+  booking.claimedAt = new Date();
+  if (internalNotes) booking.internalNotes = internalNotes;
+
+  booking.notes = booking.notes || [];
+  booking.notes.push({
+    content: `Assigned for In-House Fulfillment. Studio Selling Price: ₹${selling.toLocaleString()}, Expenses: ₹${directExpenses.toLocaleString()}, Retained Margin: ₹${margin.toLocaleString()}.`,
+    addedBy: req.user._id,
+    createdAt: new Date()
+  });
+
+  await booking.save();
+
+  if (booking.service) {
+    await booking.populate('service', 'name price category');
+  }
+  if (booking.client) {
+    await booking.populate('client', 'name email phone avatar');
+  }
+  if (booking.assignedTo) {
+    await booking.populate('assignedTo', 'name email phone avatar role');
+  }
+
+  res.status(200).json(
+    ApiResponse.success(booking, 'Order assigned for In-House Fulfillment! Retained 100% margin.')
+  );
+});
+
+// 12. Customer Submits Advance / Balance Payment (UPI UTR or Demo/Razorpay Checkout)
+exports.submitOrderPayment = asyncHandler(async (req, res, next) => {
+  const { id } = req.params;
+  const { type = 'advance', amount, method = 'upi_manual', referenceId, notes } = req.body;
+
+  const booking = await Booking.findById(id);
+  if (!booking) {
+    return next(new ApiError(404, 'Booking order not found'));
+  }
+
+  const isClient = (booking.client && booking.client.toString() === req.user._id.toString()) ||
+    (booking.customerEmail === req.user.email);
+  const isAdmin = req.user.role === 'admin';
+
+  if (!isClient && !isAdmin) {
+    return next(new ApiError(403, 'Not authorized to pay for this order'));
+  }
+
+  const totalOrderPrice = booking.sellingPrice || booking.totalPrice || booking.budget || 0;
+  const currentPaid = booking.advancePaid || 0;
+  const remaining = Math.max(0, totalOrderPrice - currentPaid);
+
+  const payAmount = Number(amount);
+  if (!payAmount || payAmount <= 0) {
+    return next(new ApiError(400, 'Please provide a valid payment amount'));
+  }
+  if (payAmount > remaining + 1) {
+    return next(new ApiError(400, `Payment amount exceeds remaining balance of ₹${remaining.toLocaleString()}`));
+  }
+
+  if (method === 'upi_manual' && (!referenceId || referenceId.trim().length < 6)) {
+    return next(new ApiError(400, 'Please enter a valid 12-digit UPI UTR / Transaction Reference ID'));
+  }
+
+  // Note: When Razorpay keys are configured later, Razorpay signature verification marks status = 'verified' automatically.
+  // For now: demo_gateway or Admin-recorded payments verify immediately; upi_manual goes to Admin verification queue.
+  const autoVerify = method === 'demo_gateway' || isAdmin;
+  const paymentEntry = {
+    type: ['advance', 'balance', 'full'].includes(type) ? type : 'advance',
+    amount: payAmount,
+    method: ['upi_manual', 'demo_gateway', 'razorpay'].includes(method) ? method : 'upi_manual',
+    referenceId: referenceId ? referenceId.trim() : `DEMO-${Date.now().toString().slice(-8)}`,
+    status: autoVerify ? 'verified' : 'pending_verification',
+    notes: notes || '',
+    verifiedBy: autoVerify ? req.user._id : undefined,
+    verifiedAt: autoVerify ? new Date() : undefined,
+    createdAt: new Date()
+  };
+
+  booking.payments = booking.payments || [];
+  booking.payments.push(paymentEntry);
+
+  if (autoVerify) {
+    booking.advancePaid = currentPaid + payAmount;
+    booking.balanceDue = Math.max(0, totalOrderPrice - booking.advancePaid);
+    booking.paymentStatus = booking.balanceDue <= 0 ? 'fully_paid' : 'advance_paid';
+  } else if (booking.paymentStatus === 'unpaid') {
+    booking.paymentStatus = 'verification_pending';
+  }
+
+  booking.notes = booking.notes || [];
+  booking.notes.push({
+    content: autoVerify
+      ? `Payment of ₹${payAmount.toLocaleString()} (${paymentEntry.type}) verified via ${paymentEntry.method}. Ref: ${paymentEntry.referenceId}.`
+      : `Customer submitted ${paymentEntry.type} payment of ₹${payAmount.toLocaleString()} via UPI (UTR: ${paymentEntry.referenceId}) — awaiting Admin verification.`,
+    addedBy: req.user._id,
+    createdAt: new Date()
+  });
+
+  await booking.save();
+
+  res.status(200).json(
+    ApiResponse.success(
+      booking,
+      autoVerify
+        ? `Payment of ₹${payAmount.toLocaleString()} confirmed!`
+        : `Payment reference submitted! Admin will verify UTR ${paymentEntry.referenceId} shortly.`
+    )
+  );
+});
+
+// 13. Admin Verifies or Rejects a Pending Customer Payment
+exports.verifyOrderPayment = asyncHandler(async (req, res, next) => {
+  const { id, paymentId } = req.params;
+  const { action = 'verify', notes } = req.body; // 'verify' | 'reject'
+
+  const booking = await Booking.findById(id);
+  if (!booking) {
+    return next(new ApiError(404, 'Booking order not found'));
+  }
+
+  const payment = booking.payments.id(paymentId);
+  if (!payment) {
+    return next(new ApiError(404, 'Payment record not found'));
+  }
+
+  if (payment.status !== 'pending_verification') {
+    return next(new ApiError(400, `Payment is already ${payment.status}`));
+  }
+
+  const totalOrderPrice = booking.sellingPrice || booking.totalPrice || booking.budget || 0;
+
+  if (action === 'reject') {
+    payment.status = 'rejected';
+    payment.notes = notes || payment.notes;
+    payment.verifiedBy = req.user._id;
+    payment.verifiedAt = new Date();
+
+    const hasVerified = booking.payments.some(p => p.status === 'verified');
+    const hasOtherPending = booking.payments.some(p => p.status === 'pending_verification' && p._id.toString() !== paymentId);
+    if (!hasVerified && !hasOtherPending) {
+      booking.paymentStatus = 'unpaid';
+    } else if (hasVerified) {
+      booking.paymentStatus = (booking.balanceDue || 0) <= 0 ? 'fully_paid' : 'advance_paid';
+    }
+
+    booking.notes.push({
+      content: `Payment of ₹${payment.amount.toLocaleString()} (Ref: ${payment.referenceId}) was rejected by Admin.${notes ? ` Reason: ${notes}` : ''}`,
+      addedBy: req.user._id,
+      createdAt: new Date()
+    });
+  } else {
+    payment.status = 'verified';
+    payment.verifiedBy = req.user._id;
+    payment.verifiedAt = new Date();
+
+    const totalVerified = booking.payments
+      .filter(p => p.status === 'verified')
+      .reduce((sum, p) => sum + (p.amount || 0), 0);
+
+    booking.advancePaid = totalVerified;
+    booking.balanceDue = Math.max(0, totalOrderPrice - totalVerified);
+    booking.paymentStatus = booking.balanceDue <= 0 ? 'fully_paid' : 'advance_paid';
+
+    booking.notes.push({
+      content: `Admin verified ₹${payment.amount.toLocaleString()} payment (Ref: ${payment.referenceId}). Balance due: ₹${booking.balanceDue.toLocaleString()}.`,
+      addedBy: req.user._id,
+      createdAt: new Date()
+    });
+  }
+
+  await booking.save();
+
+  res.status(200).json(
+    ApiResponse.success(booking, action === 'reject' ? 'Payment rejected.' : 'Payment verified and credited to order!')
+  );
+});
+
+// 14. Admin Settles Creator Payout for Completed Order
+exports.settleCreatorPayout = asyncHandler(async (req, res, next) => {
+  const { id } = req.params;
+  const { payoutRef, notes } = req.body;
+
+  const booking = await Booking.findById(id);
+  if (!booking) {
+    return next(new ApiError(404, 'Booking order not found'));
+  }
+
+  if (booking.fulfillmentType === 'in_house') {
+    return next(new ApiError(400, 'In-house orders do not require external creator payout settlement.'));
+  }
+
+  if (booking.creatorPayoutStatus === 'paid') {
+    return next(new ApiError(400, 'Creator payout has already been settled for this order.'));
+  }
+
+  const payoutAmount = booking.creatorCost || booking.freelancerPayout || 0;
+
+  booking.creatorPayoutStatus = 'paid';
+  booking.creatorPayoutRef = payoutRef ? payoutRef.trim() : `PAYOUT-${Date.now().toString().slice(-8)}`;
+  booking.creatorPaidAt = new Date();
+  booking.creatorPaidBy = req.user._id;
+
+  booking.notes = booking.notes || [];
+  booking.notes.push({
+    content: `Creator payout of ₹${payoutAmount.toLocaleString()} settled by Admin. Ref/UTR: ${booking.creatorPayoutRef}.${notes ? ` ${notes}` : ''}`,
+    addedBy: req.user._id,
+    createdAt: new Date()
+  });
+
+  await booking.save();
+
+  if (booking.claimedBy) {
+    await booking.populate('claimedBy', 'name email phone payoutDetails');
+  }
+
+  res.status(200).json(
+    ApiResponse.success(booking, `Creator payout of ₹${payoutAmount.toLocaleString()} marked as Paid!`)
   );
 });

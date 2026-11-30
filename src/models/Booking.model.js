@@ -45,24 +45,14 @@ const bookingSchema = new mongoose.Schema({
   },
   category: {
     type: String,
-    enum: ['photography', 'video-reels', 'design-creative', 'digital-services', 'other'],
-    default: 'photography'
+    default: 'photography',
+    trim: true
   },
   eventType: {
     type: String,
-    enum: [
-      // Photography & Events
-      'wedding', 'pre-wedding', 'engagement', 'birthday', 'maternity', 'baby-shoot', 'portrait', 'event',
-      // Video & Reels
-      'reel-shoot', 'promotional-video', 'music-video', 'video-editing', 'cinematography', 'commercial',
-      // Design & Creative
-      'logo-design', 'wedding-invitation', 'banner-design', 'branding-deck',
-      // Digital Services
-      'web-development', 'digital-marketing', 'seo-optimization', 'social-media-management',
-      // Fallback
-      'other'
-    ],
-    required: [true, 'Event or service type is required']
+    required: [true, 'Event or service type is required'],
+    trim: true,
+    maxlength: [150, 'Event or service type cannot exceed 150 characters']
   },
   eventDate: {
     type: Date,
@@ -77,7 +67,7 @@ const bookingSchema = new mongoose.Schema({
   eventDuration: {
     type: String,
     default: 'Full Day',
-    enum: ['Half Day', 'Full Day', '2 Days', '3 Days', 'Custom']
+    trim: true
   },
   guestCount: {
     type: Number,
@@ -126,6 +116,35 @@ const bookingSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  fulfillmentType: {
+    type: String,
+    enum: ['in_house', 'creator_network', 'unassigned'],
+    default: 'unassigned'
+  },
+  sellingPrice: {
+    type: Number,
+    min: 0
+  },
+  targetCreatorPayout: {
+    type: Number,
+    min: 0
+  },
+  creatorCost: {
+    type: Number,
+    min: 0
+  },
+  expenses: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
+  netMargin: {
+    type: Number
+  },
+  internalNotes: {
+    type: String,
+    trim: true
+  },
   launchedAt: {
     type: Date
   },
@@ -137,6 +156,12 @@ const bookingSchema = new mongoose.Schema({
     type: Number,
     min: [0, 'Total price must be a positive number']
   },
+  advancePercent: {
+    type: Number,
+    default: 30,
+    min: 0,
+    max: 100
+  },
   advancePaid: {
     type: Number,
     default: 0,
@@ -145,6 +170,68 @@ const bookingSchema = new mongoose.Schema({
   balanceDue: {
     type: Number,
     min: [0, 'Balance due must be a positive number']
+  },
+  paymentStatus: {
+    type: String,
+    enum: ['unpaid', 'verification_pending', 'advance_paid', 'fully_paid'],
+    default: 'unpaid'
+  },
+  payments: [{
+    type: {
+      type: String,
+      enum: ['advance', 'balance', 'full'],
+      required: true
+    },
+    amount: {
+      type: Number,
+      required: true,
+      min: 1
+    },
+    method: {
+      type: String,
+      enum: ['upi_manual', 'demo_gateway', 'razorpay'],
+      default: 'upi_manual'
+    },
+    referenceId: {
+      type: String,
+      trim: true
+    },
+    razorpayOrderId: {
+      type: String,
+      trim: true
+    },
+    status: {
+      type: String,
+      enum: ['pending_verification', 'verified', 'rejected'],
+      default: 'pending_verification'
+    },
+    notes: {
+      type: String,
+      trim: true
+    },
+    verifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User'
+    },
+    verifiedAt: Date,
+    createdAt: {
+      type: Date,
+      default: Date.now
+    }
+  }],
+  creatorPayoutStatus: {
+    type: String,
+    enum: ['not_applicable', 'pending', 'eligible', 'paid'],
+    default: 'pending'
+  },
+  creatorPayoutRef: {
+    type: String,
+    trim: true
+  },
+  creatorPaidAt: Date,
+  creatorPaidBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User'
   },
   assignedTo: {
     type: mongoose.Schema.Types.ObjectId,
@@ -232,14 +319,30 @@ const bookingSchema = new mongoose.Schema({
   timestamps: true
 });
 
-// Auto-calculate fees and expiration before saving
+// Auto-calculate fees, balance due, and expiration before saving
 bookingSchema.pre('save', function(next) {
-  const price = this.totalPrice || this.budget || 0;
+  const price = this.sellingPrice || this.totalPrice || this.budget || 0;
   if (price > 0) {
-    const rate = this.commissionRate !== undefined ? this.commissionRate : 10;
-    this.platformFee = Math.round((price * rate) / 100);
-    this.freelancerPayout = Math.max(0, price - this.platformFee);
     if (!this.totalPrice) this.totalPrice = price;
+    if (!this.sellingPrice) this.sellingPrice = price;
+
+    // Only apply default 10/90 split if Admin/Quotation hasn't set custom creatorCost or targetCreatorPayout
+    if (this.fulfillmentType === 'in_house') {
+      this.freelancerPayout = 0;
+      this.platformFee = Math.max(0, price - (this.expenses || 0));
+    } else if (this.creatorCost !== undefined && this.creatorCost !== null) {
+      this.freelancerPayout = this.creatorCost;
+      this.platformFee = Math.max(0, price - this.creatorCost);
+    } else if (this.targetCreatorPayout !== undefined && this.targetCreatorPayout !== null) {
+      this.freelancerPayout = this.targetCreatorPayout;
+      this.platformFee = Math.max(0, price - this.targetCreatorPayout);
+    } else if (this.isNew || !this.freelancerPayout) {
+      const rate = this.commissionRate !== undefined ? this.commissionRate : 10;
+      this.platformFee = Math.round((price * rate) / 100);
+      this.freelancerPayout = Math.max(0, price - this.platformFee);
+    }
+
+    this.balanceDue = Math.max(0, price - (this.advancePaid || 0));
   }
 
   if (!this.expiresAt) {

@@ -19,9 +19,12 @@ exports.createService = asyncHandler(async (req, res, next) => {
 
 // Get all services
 exports.getAllServices = asyncHandler(async (req, res, next) => {
-  const { page = 1, limit = 10, category, sortBy = 'sortOrder' } = req.query;
+  const { page = 1, limit = 100, category, sortBy = 'sortOrder', includeInactive } = req.query;
 
-  const filter = { isActive: true };
+  const filter = {};
+  if (includeInactive !== 'true') {
+    filter.isActive = true;
+  }
   if (category) {
     filter.category = category;
   }
@@ -32,7 +35,7 @@ exports.getAllServices = asyncHandler(async (req, res, next) => {
     .sort({ [sortBy]: 1, name: 1 })
     .skip(skip)
     .limit(parseInt(limit))
-    .select('name description category price duration features images includes deliveryTime tags');
+    .select('name description category price minPrice duration features images includes deliveryTime tags isActive sortOrder');
 
   const total = await Service.countDocuments(filter);
 

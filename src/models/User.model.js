@@ -8,6 +8,13 @@ const userSchema = new mongoose.Schema({
     trim: true,
     maxlength: [50, 'Name cannot exceed 50 characters']
   },
+  username: {
+    type: String,
+    unique: true,
+    sparse: true,
+    lowercase: true,
+    trim: true
+  },
   email: {
     type: String,
     required: [true, 'Email is required'],
@@ -53,6 +60,29 @@ const userSchema = new mongoose.Schema({
   totalEarnings: {
     type: Number,
     default: 0
+  },
+  payoutDetails: {
+    upiId: {
+      type: String,
+      trim: true,
+      default: ''
+    },
+    accountHolderName: {
+      type: String,
+      trim: true,
+      default: ''
+    },
+    accountNumber: {
+      type: String,
+      trim: true,
+      default: ''
+    },
+    ifscCode: {
+      type: String,
+      trim: true,
+      uppercase: true,
+      default: ''
+    }
   },
   isActive: {
     type: Boolean,

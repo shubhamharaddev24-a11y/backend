@@ -27,7 +27,10 @@ const corsOptions = {
     // Allow server-to-server, health check, curl or postman requests without origin
     if (!origin) return callback(null, true);
     const cleanOrigin = origin.replace(/\/$/, '');
-    const isAllowed = allowedOrigins.some(o => o && o.replace(/\/$/, '') === cleanOrigin);
+    const isAllowed =
+      allowedOrigins.some(o => o && o.replace(/\/$/, '') === cleanOrigin) ||
+      /^https:\/\/[a-z0-9-]+-shubham-harads-projects\.vercel\.app$/i.test(cleanOrigin) ||
+      /^https:\/\/frontend-[a-z0-9-]+\.vercel\.app$/i.test(cleanOrigin);
     if (isAllowed) {
       return callback(null, true);
     }

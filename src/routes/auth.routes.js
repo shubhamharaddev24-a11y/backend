@@ -12,6 +12,7 @@ router.post('/register', validateAuth, authController.register);
 // Protected routes
 router.get('/me', protect, authController.getMe);
 router.put('/update-password', protect, authController.updatePassword);
+router.put('/payout-details', protect, authController.updatePayoutDetails);
 router.post('/logout', protect, authController.logout);
 
 // Admin routes
