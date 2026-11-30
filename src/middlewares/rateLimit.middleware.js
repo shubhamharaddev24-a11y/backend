@@ -16,14 +16,14 @@ const createRateLimiter = (windowMs, max, message) => {
 // General API rate limiter
 const generalLimiter = createRateLimiter(
   15 * 60 * 1000, // 15 minutes
-  100, // limit each IP to 100 requests per windowMs
+  process.env.NODE_ENV === 'production' ? 1000 : 5000, // generous limit for dashboard workflows
   'Too many requests from this IP, please try again later.'
 );
 
 // Auth rate limiter (stricter)
 const authLimiter = createRateLimiter(
   15 * 60 * 1000, // 15 minutes
-  5, // limit each IP to 5 auth requests per windowMs
+  process.env.NODE_ENV === 'production' ? 20 : 100, // generous in dev so testing login never locks out
   'Too many login attempts, please try again later.'
 );
 

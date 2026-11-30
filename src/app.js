@@ -5,6 +5,7 @@ const helmet = require('helmet');
 const morgan = require('morgan');
 const compression = require('compression');
 const rateLimit = require('express-rate-limit');
+const mongoSanitize = require('express-mongo-sanitize');
 const path = require('path');
 const env = require('./config/env');
 
@@ -26,7 +27,10 @@ const corsOptions = {
     // Allow server-to-server, health check, curl or postman requests without origin
     if (!origin) return callback(null, true);
     const cleanOrigin = origin.replace(/\/$/, '');
-    const isAllowed = allowedOrigins.some(o => o && o.replace(/\/$/, '') === cleanOrigin);
+    const isAllowed =
+      allowedOrigins.some(o => o && o.replace(/\/$/, '') === cleanOrigin) ||
+      /^https:\/\/[a-z0-9-]+-shubham-harads-projects\.vercel\.app$/i.test(cleanOrigin) ||
+      /^https:\/\/frontend-[a-z0-9-]+\.vercel\.app$/i.test(cleanOrigin);
     if (isAllowed) {
       return callback(null, true);
     }
@@ -77,6 +81,9 @@ app.use('/api', limiter);
 // Body parsing middleware
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+
+// Data sanitization against NoSQL query injection
+app.use(mongoSanitize());
 
 // Logging middleware
 if (env.NODE_ENV === 'development') {

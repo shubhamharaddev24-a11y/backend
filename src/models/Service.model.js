@@ -9,23 +9,28 @@ const serviceSchema = new mongoose.Schema({
   },
   description: {
     type: String,
-    required: [true, 'Service description is required'],
+    default: '',
     maxlength: [2000, 'Description cannot exceed 2000 characters']
   },
   category: {
     type: String,
-    enum: ['photography', 'videography', 'digital', 'printing'],
-    required: [true, 'Service category is required']
+    required: [true, 'Service category is required'],
+    trim: true,
+    default: 'photography'
   },
   price: {
     type: Number,
     required: [true, 'Service price is required'],
     min: [0, 'Price must be a positive number']
   },
+  minPrice: {
+    type: Number,
+    default: 0,
+    min: [0, 'Minimum price must be a positive number']
+  },
   duration: {
     type: String,
-    required: [true, 'Service duration is required'],
-    enum: ['1 Hour', '2 Hours', 'Half Day', 'Full Day', 'Custom']
+    default: 'Full Day'
   },
   features: [{
     type: String,
@@ -33,8 +38,7 @@ const serviceSchema = new mongoose.Schema({
   }],
   images: [{
     url: {
-      type: String,
-      required: true
+      type: String
     },
     caption: {
       type: String,
@@ -51,7 +55,7 @@ const serviceSchema = new mongoose.Schema({
   }],
   deliveryTime: {
     type: String,
-    required: [true, 'Delivery time is required']
+    default: '2-3 Days'
   },
   isActive: {
     type: Boolean,
@@ -68,8 +72,7 @@ const serviceSchema = new mongoose.Schema({
   }],
   createdBy: {
     type: mongoose.Schema.Types.ObjectId,
-    ref: 'User',
-    required: true
+    ref: 'User'
   }
 }, {
   timestamps: true

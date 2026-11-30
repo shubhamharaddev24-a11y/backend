@@ -50,20 +50,23 @@ exports.register = asyncHandler(async (req, res, next) => {
   );
 });
 
-// Login user
+// Login user (supports email or username)
 exports.login = asyncHandler(async (req, res, next) => {
-  const { email, password } = req.body;
+  const { email, username, password } = req.body;
+  const identifier = (username || email || '').trim().toLowerCase();
 
-  // Check if email and password exist
-  if (!email || !password) {
-    return next(new ApiError(400, 'Please provide email and password'));
+  // Check if identifier and password exist
+  if (!identifier || !password) {
+    return next(new ApiError(400, 'Please provide email/username and password'));
   }
 
-  // Find user and include password for comparison
-  const user = await User.findOne({ email }).select('+password');
+  // Find user by email or username and include password for comparison
+  const user = await User.findOne({
+    $or: [{ email: identifier }, { username: identifier }]
+  }).select('+password');
 
   if (!user || !(await user.comparePassword(password))) {
-    return next(new ApiError(401, 'Incorrect email or password'));
+    return next(new ApiError(401, 'Incorrect email/username or password'));
   }
 
   // Update last login
@@ -142,5 +145,27 @@ exports.deleteUser = asyncHandler(async (req, res, next) => {
 
   res.status(200).json(
     ApiResponse.success(null, 'User deleted successfully')
+  );
+});
+
+// Update logged-in user's payout details (UPI / Bank)
+exports.updatePayoutDetails = asyncHandler(async (req, res, next) => {
+  const { upiId, accountHolderName, accountNumber, ifscCode } = req.body;
+
+  const user = await User.findByIdAndUpdate(
+    req.user._id,
+    {
+      payoutDetails: {
+        upiId: upiId || '',
+        accountHolderName: accountHolderName || '',
+        accountNumber: accountNumber || '',
+        ifscCode: ifscCode ? ifscCode.toUpperCase() : ''
+      }
+    },
+    { new: true, runValidators: true }
+  ).select('-password');
+
+  res.status(200).json(
+    ApiResponse.success({ user }, 'Payout details updated successfully')
   );
 });
