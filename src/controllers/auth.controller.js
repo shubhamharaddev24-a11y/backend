@@ -50,23 +50,20 @@ exports.register = asyncHandler(async (req, res, next) => {
   );
 });
 
-// Login user (supports email or username)
+// Login user
 exports.login = asyncHandler(async (req, res, next) => {
-  const { email, username, password } = req.body;
-  const identifier = (username || email || '').trim().toLowerCase();
+  const { email, password } = req.body;
 
-  // Check if identifier and password exist
-  if (!identifier || !password) {
-    return next(new ApiError(400, 'Please provide email/username and password'));
+  // Check if email and password exist
+  if (!email || !password) {
+    return next(new ApiError(400, 'Please provide email and password'));
   }
 
-  // Find user by email or username and include password for comparison
-  const user = await User.findOne({
-    $or: [{ email: identifier }, { username: identifier }]
-  }).select('+password');
+  // Find user and include password for comparison
+  const user = await User.findOne({ email }).select('+password');
 
   if (!user || !(await user.comparePassword(password))) {
-    return next(new ApiError(401, 'Incorrect email/username or password'));
+    return next(new ApiError(401, 'Incorrect email or password'));
   }
 
   // Update last login
