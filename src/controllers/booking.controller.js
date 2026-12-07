@@ -305,15 +305,20 @@ exports.getAvailableOrders = asyncHandler(async (req, res, next) => {
 
   const orders = await Booking.find(filter)
     .sort({ expiresAt: 1 }) // Expiring soonest on top
-    .populate('client', 'name email city')
+    .populate('client', 'name city')
     .populate('service', 'name price category');
 
-  // Map to include calculated seconds remaining & quote count
+  // Map to include calculated seconds remaining, quote count, and strict contact masking
   const ordersWithTimers = orders.map(order => {
     const obj = order.toObject();
     const remainingMs = new Date(order.expiresAt).getTime() - Date.now();
     obj.secondsRemaining = Math.max(0, Math.floor(remainingMs / 1000));
     obj.quotesCount = (order.quotations || []).length;
+    // Mask client contact details until Admin assigns a creator
+    delete obj.customerPhone;
+    delete obj.customerEmail;
+    delete obj.internalNotes;
+    obj.contactMasked = true;
     return obj;
   });
 
@@ -564,13 +569,20 @@ exports.completeOrder = asyncHandler(async (req, res, next) => {
   }
 
   order.status = 'completed';
+  const totalOrderVal = order.sellingPrice || order.totalPrice || order.budget || 0;
+  const isClientFullyPaid = order.paymentStatus === 'fully_paid' || (order.advancePaid || 0) >= totalOrderVal;
+
   if (order.fulfillmentType === 'in_house') {
     order.creatorPayoutStatus = 'not_applicable';
   } else if (order.claimedBy && (order.creatorCost || order.freelancerPayout) > 0) {
-    order.creatorPayoutStatus = 'eligible';
+    order.creatorPayoutStatus = isClientFullyPaid ? 'eligible' : 'pending';
   }
   order.notes.push({
-    content: `Order marked as completed by ${req.user.name} (${req.user.role}).`,
+    content: `Order marked as completed by ${req.user.name} (${req.user.role}).${
+      order.fulfillmentType !== 'in_house' && !isClientFullyPaid
+        ? ' Creator payout is held in escrow until 100% client balance is collected.'
+        : ''
+    }`,
     addedBy: req.user._id,
     createdAt: new Date()
   });
@@ -830,6 +842,17 @@ exports.submitOrderPayment = asyncHandler(async (req, res, next) => {
     booking.advancePaid = currentPaid + payAmount;
     booking.balanceDue = Math.max(0, totalOrderPrice - booking.advancePaid);
     booking.paymentStatus = booking.balanceDue <= 0 ? 'fully_paid' : 'advance_paid';
+
+    // Automatically unlock creator payout if order is already completed & 100% paid
+    if (
+      booking.paymentStatus === 'fully_paid' &&
+      booking.status === 'completed' &&
+      booking.fulfillmentType !== 'in_house' &&
+      booking.creatorPayoutStatus === 'pending' &&
+      (booking.creatorCost || booking.freelancerPayout || 0) > 0
+    ) {
+      booking.creatorPayoutStatus = 'eligible';
+    }
   } else if (booking.paymentStatus === 'unpaid') {
     booking.paymentStatus = 'verification_pending';
   }
@@ -908,6 +931,16 @@ exports.verifyOrderPayment = asyncHandler(async (req, res, next) => {
     booking.balanceDue = Math.max(0, totalOrderPrice - totalVerified);
     booking.paymentStatus = booking.balanceDue <= 0 ? 'fully_paid' : 'advance_paid';
 
+    if (
+      booking.paymentStatus === 'fully_paid' &&
+      booking.status === 'completed' &&
+      booking.fulfillmentType !== 'in_house' &&
+      booking.creatorPayoutStatus === 'pending' &&
+      (booking.creatorCost || booking.freelancerPayout || 0) > 0
+    ) {
+      booking.creatorPayoutStatus = 'eligible';
+    }
+
     booking.notes.push({
       content: `Admin verified ₹${payment.amount.toLocaleString()} payment (Ref: ${payment.referenceId}). Balance due: ₹${booking.balanceDue.toLocaleString()}.`,
       addedBy: req.user._id,
@@ -934,6 +967,16 @@ exports.settleCreatorPayout = asyncHandler(async (req, res, next) => {
 
   if (booking.fulfillmentType === 'in_house') {
     return next(new ApiError(400, 'In-house orders do not require external creator payout settlement.'));
+  }
+
+  if (booking.status !== 'completed') {
+    return next(new ApiError(400, 'Order must be marked completed before releasing creator payout.'));
+  }
+
+  const totalOrderPrice = booking.sellingPrice || booking.totalPrice || booking.budget || 0;
+  const remaining = Math.max(0, totalOrderPrice - (booking.advancePaid || 0));
+  if (booking.paymentStatus !== 'fully_paid' && remaining > 0) {
+    return next(new ApiError(400, `Cannot settle creator payout yet: ₹${remaining.toLocaleString()} client balance is still unpaid.`));
   }
 
   if (booking.creatorPayoutStatus === 'paid') {
