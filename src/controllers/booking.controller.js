@@ -16,21 +16,41 @@ const getCategoryForType = (eventType) => {
   return 'photography';
 };
 
+const calculateAuthoritativeServicePrice = (service, duration, submittedBudget) => {
+  const basePrice = Number(service.price || 0);
+  if (duration === 'Custom') {
+    const budgetVal = Number(submittedBudget) || basePrice;
+    const minFloor = Number(service.minPrice || 0);
+    return Math.max(minFloor, budgetVal);
+  }
+  const cat = (service.category || 'photography').toLowerCase();
+  const isShoot = cat === 'photography' || cat === 'videography';
+  if (!isShoot || !duration) return basePrice;
+
+  const mult = (d) => (d === '2 Days' ? 1.6 : d === '3 Days' ? 2.2 : 1);
+  return Math.max(basePrice, Math.round(basePrice * (mult(duration) / mult(service.duration))));
+};
+
 // Create booking / Post Marketplace Order
 exports.createBooking = asyncHandler(async (req, res, next) => {
   const bookingData = { ...req.body };
 
-  // Get service details if service is specified
+  // Get service details if service is specified and compute duration-aware price
   if (bookingData.service) {
     const service = await Service.findById(bookingData.service);
     if (service) {
-      bookingData.totalPrice = service.price;
+      bookingData.totalPrice = calculateAuthoritativeServicePrice(
+        service,
+        bookingData.eventDuration || service.duration,
+        bookingData.budget
+      );
+      bookingData.budget = bookingData.totalPrice;
     }
   }
 
   // Set totalPrice from budget if not set
   if (!bookingData.totalPrice && bookingData.budget) {
-    bookingData.totalPrice = bookingData.budget;
+    bookingData.totalPrice = Number(bookingData.budget);
   }
 
   // Auto-set category based on eventType if not provided
@@ -292,15 +312,25 @@ exports.getAvailableOrders = asyncHandler(async (req, res, next) => {
   }
 
   if (eventType && eventType !== 'all') {
-    filter.eventType = eventType;
+    const escapedType = eventType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    filter.$or = [
+      { eventType: { $regex: escapedType, $options: 'i' } },
+      { category: { $regex: escapedType, $options: 'i' } }
+    ];
   }
 
   if (search) {
-    filter.$or = [
+    const searchOr = [
       { title: { $regex: search, $options: 'i' } },
       { eventLocation: { $regex: search, $options: 'i' } },
       { eventType: { $regex: search, $options: 'i' } }
     ];
+    if (filter.$or) {
+      filter.$and = [{ $or: filter.$or }, { $or: searchOr }];
+      delete filter.$or;
+    } else {
+      filter.$or = searchOr;
+    }
   }
 
   const orders = await Booking.find(filter)
@@ -327,37 +357,50 @@ exports.getAvailableOrders = asyncHandler(async (req, res, next) => {
   );
 });
 
-// 2. Freelancer / Creator directly claims an order
+// 2. Freelancer / Creator directly claims an order (atomic to prevent race conditions)
 exports.claimOrder = asyncHandler(async (req, res, next) => {
   const { id } = req.params;
   const now = new Date();
 
-  const order = await Booking.findOne({
-    _id: id,
-    status: 'open',
-    expiresAt: { $gt: now }
-  });
+  const existing = await Booking.findById(id).select('client customerEmail status isLaunched expiresAt');
+  if (!existing) {
+    return next(new ApiError(404, 'Order not found.'));
+  }
+  const isOwner =
+    (existing.client && existing.client.toString() === req.user._id.toString()) ||
+    (existing.customerEmail && existing.customerEmail.toLowerCase() === (req.user.email || '').toLowerCase());
+  if (isOwner) {
+    return next(new ApiError(400, 'You cannot claim an order that you posted.'));
+  }
+
+  const order = await Booking.findOneAndUpdate(
+    {
+      _id: id,
+      status: 'open',
+      isLaunched: { $ne: false },
+      expiresAt: { $gt: now }
+    },
+    {
+      $set: {
+        status: 'claimed',
+        claimedBy: req.user._id,
+        assignedTo: req.user._id,
+        claimedAt: now
+      },
+      $push: {
+        notes: {
+          content: `Order claimed by creator ${req.user.name} (Phone: ${req.user.phone || 'N/A'}, Email: ${req.user.email}).`,
+          addedBy: req.user._id,
+          createdAt: now
+        }
+      }
+    },
+    { new: true }
+  ).populate('client', 'name email phone city avatar');
 
   if (!order) {
     return next(new ApiError(400, 'This order is either already claimed by another creator, expired, or unavailable.'));
   }
-
-  if (order.client && order.client.toString() === req.user._id.toString()) {
-    return next(new ApiError(400, 'You cannot claim an order that you posted.'));
-  }
-
-  order.status = 'claimed';
-  order.claimedBy = req.user._id;
-  order.assignedTo = req.user._id;
-  order.claimedAt = now;
-  order.notes.push({
-    content: `Order claimed by creator ${req.user.name} (Phone: ${req.user.phone || 'N/A'}, Email: ${req.user.email}).`,
-    addedBy: req.user._id,
-    createdAt: now
-  });
-
-  await order.save();
-  await order.populate('client', 'name email phone city avatar');
 
   res.status(200).json(
     ApiResponse.success(order, 'Congratulations! You have claimed this order. Client contact details unlocked.')
@@ -560,12 +603,22 @@ exports.completeOrder = asyncHandler(async (req, res, next) => {
     return next(new ApiError(404, 'Order not found'));
   }
 
-  const isClient = order.client && order.client.toString() === req.user._id.toString();
+  const isClient =
+    (order.client && order.client.toString() === req.user._id.toString()) ||
+    (order.customerEmail && order.customerEmail.toLowerCase() === (req.user.email || '').toLowerCase());
   const isFreelancer = order.claimedBy && order.claimedBy.toString() === req.user._id.toString();
   const isAdmin = req.user.role === 'admin';
 
   if (!isClient && !isFreelancer && !isAdmin) {
     return next(new ApiError(403, 'You are not authorized to mark this order as completed.'));
+  }
+
+  if (order.status === 'completed') {
+    return next(new ApiError(400, 'This order is already marked as completed.'));
+  }
+
+  if (order.status === 'cancelled' || order.status === 'expired') {
+    return next(new ApiError(400, `Cannot complete an order that is ${order.status}.`));
   }
 
   order.status = 'completed';
@@ -610,11 +663,17 @@ exports.cancelOrder = asyncHandler(async (req, res, next) => {
     return next(new ApiError(404, 'Order not found'));
   }
 
-  const isClient = order.client && order.client.toString() === req.user._id.toString();
+  const isClient =
+    (order.client && order.client.toString() === req.user._id.toString()) ||
+    (order.customerEmail && order.customerEmail.toLowerCase() === (req.user.email || '').toLowerCase());
   const isAdmin = req.user.role === 'admin';
 
   if (!isClient && !isAdmin) {
     return next(new ApiError(403, 'You can only cancel your own posted orders.'));
+  }
+
+  if (order.status === 'completed' || order.status === 'cancelled') {
+    return next(new ApiError(400, `Cannot cancel an order that is already ${order.status}.`));
   }
 
   order.status = 'cancelled';

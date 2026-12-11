@@ -48,8 +48,16 @@ const routes = require('./routes');
 // Initialize express app
 const app = express();
 
-// Connect to database
-connectDB();
+// Ensure DB connection is ready before handling serverless/local requests
+app.use(async (req, res, next) => {
+  if (req.path === '/health') return next();
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    next(new ApiError(503, 'Database connection temporarily unavailable. Please try again.'));
+  }
+});
 
 // Trust proxy for rate limiting
 app.set('trust proxy', 1);
@@ -104,6 +112,9 @@ app.get('/health', (req, res) => {
 // Static uploads serving
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 app.use('/uploads', express.static(path.join(__dirname, '../public/uploads')));
+if (process.env.NODE_ENV === 'production') {
+  app.use('/uploads', express.static('/tmp/public/uploads'));
+}
 
 // API routes
 app.use('/api', routes);
