@@ -23,17 +23,14 @@ const leadSchema = new mongoose.Schema({
     type: String,
     required: false,
     default: 'General Inquiry',
-    enum: [
-      'Wedding photography & video',
-      'Pre-wedding shoot',
-      'Passport photos / prints',
-      'Wedding cards (लग्नपत्रिका)',
-      'Banners / flex / posters',
-      'DTP / biodata / CV',
-      'Other studio service',
-      'General Inquiry',
-      ''
-    ]
+    trim: true,
+    maxlength: [150, 'Service cannot exceed 150 characters']
+  },
+  subject: {
+    type: String,
+    required: false,
+    trim: true,
+    maxlength: [150, 'Subject cannot exceed 150 characters']
   },
   preferredDate: {
     type: Date,

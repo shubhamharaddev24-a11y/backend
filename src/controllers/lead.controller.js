@@ -6,16 +6,18 @@ const emailService = require('../services/email.service');
 
 // Create lead
 exports.createLead = asyncHandler(async (req, res, next) => {
-  const { name, email, phone, subject, message } = req.body;
+  const { name, email, phone, subject, service, preferredDate, message, source } = req.body;
 
   // Create new lead
   const newLead = await Lead.create({
     name,
-    email,
+    email: email || '',
     phone,
-    subject,
-    message,
-    source: 'website'
+    service: service || subject || 'General Inquiry',
+    subject: subject || service || '',
+    preferredDate: preferredDate || undefined,
+    message: message || '',
+    source: source || 'website'
   });
 
   // Send email notification

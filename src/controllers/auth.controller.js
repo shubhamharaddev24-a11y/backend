@@ -13,7 +13,8 @@ const signToken = (id) => {
 
 // Register user
 exports.register = asyncHandler(async (req, res, next) => {
-  const { name, email, password, role, phone, city, skills, bio } = req.body;
+  const { name, password, role, phone, city, skills, bio } = req.body;
+  const email = String(req.body.email || '').trim().toLowerCase();
 
   // Check if user already exists
   const existingUser = await User.findOne({ email });
@@ -52,7 +53,8 @@ exports.register = asyncHandler(async (req, res, next) => {
 
 // Login user
 exports.login = asyncHandler(async (req, res, next) => {
-  const { email, password } = req.body;
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const { password } = req.body;
 
   // Check if email and password exist
   if (!email || !password) {

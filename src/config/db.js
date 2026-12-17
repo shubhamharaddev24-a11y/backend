@@ -1,14 +1,35 @@
 const mongoose = require('mongoose');
 
-const connectDB = async () => {
-  try {
-   const conn = await mongoose.connect(process.env.MONGODB_URI);
+let cachedPromise = global.__mongooseConnPromise;
 
-    console.log(`✅ MongoDB Connected: ${conn.connection.host}`);
-  } catch (error) {
-    console.error('❌ Database connection failed:', error.message);
-    process.exit(1);
+const connectDB = async () => {
+  if (mongoose.connection.readyState === 1) {
+    return mongoose.connection;
   }
+
+  if (!cachedPromise) {
+    cachedPromise = mongoose
+      .connect(process.env.MONGODB_URI, {
+        serverSelectionTimeoutMS: 10000
+      })
+      .then((conn) => {
+        console.log(`✅ MongoDB Connected: ${conn.connection.host}`);
+        return conn.connection;
+      })
+      .catch((error) => {
+        cachedPromise = null;
+        global.__mongooseConnPromise = null;
+        console.error('❌ Database connection failed:', error.message);
+        if (!process.env.VERCEL && process.env.NODE_ENV !== 'production') {
+          process.exit(1);
+        }
+        throw error;
+      });
+
+    global.__mongooseConnPromise = cachedPromise;
+  }
+
+  return cachedPromise;
 };
 
 // Handle connection events

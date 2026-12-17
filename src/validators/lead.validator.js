@@ -9,6 +9,7 @@ const validateLead = async (req, res, next) => {
         .withMessage('Name must be between 2 and 100 characters')
         .run(req),
       body('email')
+        .optional({ values: 'falsy' })
         .isEmail()
         .normalizeEmail()
         .withMessage('Please provide a valid email address')
@@ -21,14 +22,22 @@ const validateLead = async (req, res, next) => {
         .withMessage('Phone number can only contain digits, spaces, and basic symbols')
         .run(req),
       body('subject')
+        .optional({ values: 'falsy' })
         .trim()
-        .isIn(['Wedding Photography', 'Portrait Photography', 'Digital Services', 'Printing Services', 'General Inquiry'])
-        .withMessage('Please select a valid subject')
+        .isLength({ max: 150 })
+        .withMessage('Subject cannot exceed 150 characters')
+        .run(req),
+      body('service')
+        .optional({ values: 'falsy' })
+        .trim()
+        .isLength({ max: 150 })
+        .withMessage('Service cannot exceed 150 characters')
         .run(req),
       body('message')
+        .optional({ values: 'falsy' })
         .trim()
-        .isLength({ min: 10, max: 2000 })
-        .withMessage('Message must be between 10 and 2000 characters')
+        .isLength({ max: 2000 })
+        .withMessage('Message cannot exceed 2000 characters')
         .run(req)
     ]);
 

@@ -30,6 +30,7 @@ const corsOptions = {
     const isAllowed =
       allowedOrigins.some(o => o && o.replace(/\/$/, '') === cleanOrigin) ||
       /^https:\/\/[a-z0-9-]+-shubham-harads-projects\.vercel\.app$/i.test(cleanOrigin) ||
+      /^https:\/\/creaonnect[a-z0-9-]*\.vercel\.app$/i.test(cleanOrigin) ||
       /^https:\/\/frontend-[a-z0-9-]+\.vercel\.app$/i.test(cleanOrigin);
     if (isAllowed) {
       return callback(null, true);
@@ -48,8 +49,16 @@ const routes = require('./routes');
 // Initialize express app
 const app = express();
 
-// Connect to database
-connectDB();
+// Ensure DB connection is ready before handling serverless/local requests
+app.use(async (req, res, next) => {
+  if (req.path === '/health') return next();
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    next(new ApiError(503, 'Database connection temporarily unavailable. Please try again.'));
+  }
+});
 
 // Trust proxy for rate limiting
 app.set('trust proxy', 1);
@@ -104,6 +113,9 @@ app.get('/health', (req, res) => {
 // Static uploads serving
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 app.use('/uploads', express.static(path.join(__dirname, '../public/uploads')));
+if (process.env.NODE_ENV === 'production') {
+  app.use('/uploads', express.static('/tmp/public/uploads'));
+}
 
 // API routes
 app.use('/api', routes);

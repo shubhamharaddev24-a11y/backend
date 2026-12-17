@@ -22,15 +22,17 @@ process.on('uncaughtException', (err) => {
   process.exit(1);
 });
 
-// Start server
-const port = PORT || 5000;
-server.listen(port, () => {
-  const env = require('./config/env');
-  console.log(`🚀 Server running on port ${port} in ${env.NODE_ENV} mode`);
-  console.log(`📱 Health check: http://localhost:${port}/health`);
-  console.log(`🔗 API Base URL: http://localhost:${port}/api`);
-  console.log(`🌐 CORS Allowed Origin: ${env.FRONTEND_URL}`);
-});
+// Start server (skip listen when invoked inside Vercel serverless runtime)
+if (!process.env.VERCEL) {
+  const port = PORT || 5000;
+  server.listen(port, () => {
+    const env = require('./config/env');
+    console.log(`🚀 Server running on port ${port} in ${env.NODE_ENV} mode`);
+    console.log(`📱 Health check: http://localhost:${port}/health`);
+    console.log(`🔗 API Base URL: http://localhost:${port}/api`);
+    console.log(`🌐 CORS Allowed Origin: ${env.FRONTEND_URL}`);
+  });
+}
 
 // Graceful shutdown
 process.on('SIGTERM', () => {
@@ -39,3 +41,5 @@ process.on('SIGTERM', () => {
     console.log('💥 Process terminated!');
   });
 });
+
+module.exports = app;

@@ -32,6 +32,7 @@ if (useCloudinary) {
       },
     },
   });
+} else {
   // Fallback: Local Disk Storage
   const uploadDir = process.env.NODE_ENV === 'production'
     ? path.join('/tmp', 'public/uploads')
