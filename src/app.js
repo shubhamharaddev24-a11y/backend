@@ -30,6 +30,7 @@ const corsOptions = {
     const isAllowed =
       allowedOrigins.some(o => o && o.replace(/\/$/, '') === cleanOrigin) ||
       /^https:\/\/[a-z0-9-]+-shubham-harads-projects\.vercel\.app$/i.test(cleanOrigin) ||
+      /^https:\/\/creaonnect[a-z0-9-]*\.vercel\.app$/i.test(cleanOrigin) ||
       /^https:\/\/frontend-[a-z0-9-]+\.vercel\.app$/i.test(cleanOrigin);
     if (isAllowed) {
       return callback(null, true);
