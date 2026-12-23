@@ -15,8 +15,8 @@ const ApiError = require('./utils/ApiError');
 
 // Dynamic allowed origins for production and local environments
 const allowedOrigins = [
-  'https://creaonnect.com',
-  'https://www.creaonnect.com',
+  'https://creagig.com',
+  'https://www.creagig.com',
   env.FRONTEND_URL,
   'http://localhost:5173',
   'http://localhost:3000'
@@ -30,7 +30,7 @@ const corsOptions = {
     const isAllowed =
       allowedOrigins.some(o => o && o.replace(/\/$/, '') === cleanOrigin) ||
       /^https:\/\/[a-z0-9-]+-shubham-harads-projects\.vercel\.app$/i.test(cleanOrigin) ||
-      /^https:\/\/creaonnect[a-z0-9-]*\.vercel\.app$/i.test(cleanOrigin) ||
+      /^https:\/\/creagig[a-z0-9-]*\.vercel\.app$/i.test(cleanOrigin) ||
       /^https:\/\/frontend-[a-z0-9-]+\.vercel\.app$/i.test(cleanOrigin);
     if (isAllowed) {
       return callback(null, true);
