@@ -1,12 +1,19 @@
 const nodemailer = require('nodemailer');
-const ApiResponse = require('../utils/ApiResponse');
 
-// Create transporter
+const escapeHtml = (val = '') =>
+  String(val)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
 const createTransporter = () => {
-  return nodemailer.createTransporter({
-    host: process.env.EMAIL_HOST,
-    port: process.env.EMAIL_PORT,
-    secure: false, // true for 465, false for other ports
+  const port = parseInt(process.env.EMAIL_PORT, 10) || 587;
+  return nodemailer.createTransport({
+    host: process.env.EMAIL_HOST || 'smtp.gmail.com',
+    port,
+    secure: port === 465,
     auth: {
       user: process.env.EMAIL_USER,
       pass: process.env.EMAIL_PASS,
@@ -14,13 +21,16 @@ const createTransporter = () => {
   });
 };
 
-// Send email helper
 const sendEmail = async (options) => {
+  if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
+    console.warn('Email skipped: EMAIL_USER or EMAIL_PASS is not configured.');
+    return null;
+  }
+
   try {
     const transporter = createTransporter();
-    
     const mailOptions = {
-      from: `"Shubham Media & Digital Services" <${process.env.EMAIL_USER}>`,
+      from: `"CREAGIG Studio" <${process.env.EMAIL_USER}>`,
       to: options.to,
       subject: options.subject,
       html: options.html,
@@ -31,172 +41,131 @@ const sendEmail = async (options) => {
     console.log('Email sent successfully:', info.messageId);
     return info;
   } catch (error) {
-    console.error('Email sending failed:', error);
+    console.error('Email sending failed:', error.message || error);
     throw error;
   }
 };
 
-// Send lead notification to admin
 exports.sendLeadNotification = async (lead) => {
-  const html = `
-    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-      <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 20px; text-align: center;">
-        <h1 style="color: white; margin: 0;">New Lead Received</h1>
-      </div>
-      
-      <div style="padding: 20px; background: #f9f9f9;">
-        <h2 style="color: #333; margin-top: 0;">Lead Details</h2>
-        
-        <div style="margin-bottom: 15px;">
-          <strong>Name:</strong> ${lead.name}
-        </div>
-        
-        <div style="margin-bottom: 15px;">
-          <strong>Email:</strong> ${lead.email}
-        </div>
-        
-        <div style="margin-bottom: 15px;">
-          <strong>Phone:</strong> ${lead.phone}
-        </div>
-        
-        <div style="margin-bottom: 15px;">
-          <strong>Subject:</strong> ${lead.subject}
-        </div>
-        
-        <div style="margin-bottom: 15px;">
-          <strong>Message:</strong><br>
-          <div style="background: #fff; padding: 10px; border-left: 4px solid #667eea; margin-top: 5px;">
-            ${lead.message.replace(/\n/g, '<br>')}
-          </div>
-        </div>
-        
-        <div style="margin-bottom: 15px;">
-          <strong>Received:</strong> ${new Date(lead.createdAt).toLocaleString()}
-        </div>
-      </div>
-      
-      <div style="background: #333; color: white; padding: 20px; text-align: center;">
-        <p style="margin: 0;">Shubham Media & Digital Services</p>
-        <p style="margin: 5px 0 0 0; font-size: 12px;">Creative Media, Web Dev & Marketing Agency</p>
-      </div>
-    </div>
-  `;
+  const name = escapeHtml(lead?.name || 'Customer');
+  const email = escapeHtml(lead?.email || 'Not provided');
+  const phone = escapeHtml(lead?.phone || 'Not provided');
+  const subject = escapeHtml(lead?.subject || 'Service Inquiry');
+  const messageHtml = escapeHtml(lead?.message || '').replace(/\n/g, '<br>');
 
-  return await sendEmail({
-    to: process.env.EMAIL_USER, // Send to admin email
-    subject: `New Lead: ${lead.subject} from ${lead.name}`,
-    html,
-    text: `New lead received from ${lead.name} (${lead.email}): ${lead.message}`
-  });
-};
-
-// Send booking confirmation to customer
-exports.sendBookingConfirmation = async (booking) => {
   const html = `
-    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-      <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 20px; text-align: center;">
-        <h1 style="color: white; margin: 0;">Booking Confirmation</h1>
+    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 10px; overflow: hidden;">
+      <div style="background: #090A09; border-bottom: 3px solid #76B900; padding: 20px; text-align: center;">
+        <h1 style="color: #ffffff; margin: 0; font-size: 20px;">New Enquiry — CREAGIG</h1>
       </div>
-      
-      <div style="padding: 20px; background: #f9f9f9;">
-        <h2 style="color: #333; margin-top: 0;">Thank you for your booking!</h2>
-        <p>Dear ${booking.customerName},</p>
-        <p>We have received your booking request. Here are the details:</p>
-        
-        <div style="background: #fff; padding: 15px; border-radius: 5px; margin: 20px 0;">
-          <h3 style="color: #667eea; margin-top: 0;">Booking Details</h3>
-          
-          <div style="margin-bottom: 10px;">
-            <strong>Service:</strong> ${booking.service.name}
-          </div>
-          
-          <div style="margin-bottom: 10px;">
-            <strong>Event Type:</strong> ${booking.eventType}
-          </div>
-          
-          <div style="margin-bottom: 10px;">
-            <strong>Date:</strong> ${new Date(booking.eventDate).toLocaleDateString()}
-          </div>
-          
-          <div style="margin-bottom: 10px;">
-            <strong>Location:</strong> ${booking.eventLocation}
-          </div>
-          
-          <div style="margin-bottom: 10px;">
-            <strong>Duration:</strong> ${booking.eventDuration}
-          </div>
-          
-          <div style="margin-bottom: 10px;">
-            <strong>Total Price:</strong> ₹${booking.totalPrice?.toLocaleString() || 'To be confirmed'}
+      <div style="padding: 20px; background: #f9fafb; color: #111827;">
+        <p style="margin: 0 0 12px;"><strong>Name:</strong> ${name}</p>
+        <p style="margin: 0 0 12px;"><strong>Email:</strong> ${email}</p>
+        <p style="margin: 0 0 12px;"><strong>Phone:</strong> ${phone}</p>
+        <p style="margin: 0 0 12px;"><strong>Subject:</strong> ${subject}</p>
+        <div style="margin: 14px 0;">
+          <strong>Message:</strong>
+          <div style="background: #ffffff; padding: 12px; border-left: 4px solid #76B900; margin-top: 6px;">
+            ${messageHtml}
           </div>
         </div>
-        
-        <p><strong>Status:</strong> <span style="color: #f39c12;">${booking.status}</span></p>
-        <p>We will contact you within 24 hours to confirm your booking and discuss the details.</p>
-      </div>
-      
-      <div style="background: #333; color: white; padding: 20px; text-align: center;">
-        <p style="margin: 0;">Shubham Media & Digital Services</p>
-        <p style="margin: 5px 0 0 0; font-size: 12px;">Creative Media, Web Dev & Marketing Agency</p>
-        <p style="margin: 10px 0 0 0; font-size: 12px;">
-          Phone: +91 88303 31309 | Email: info@smediadigitalservices.com
+        <p style="margin: 14px 0 0; font-size: 12px; color: #6b7280;">
+          Received: ${new Date(lead?.createdAt || Date.now()).toLocaleString('en-IN')}
         </p>
       </div>
+      <div style="background: #090A09; color: #d1d5db; padding: 16px; text-align: center; font-size: 12px;">
+        <p style="margin: 0; color: #ffffff; font-weight: bold;">CREAGIG</p>
+        <p style="margin: 4px 0 0;">Create • Innovate • Connect | Saralgaon, Murbad | https://creagig.com</p>
+      </div>
     </div>
   `;
 
   return await sendEmail({
-    to: booking.customerEmail,
-    subject: 'Booking Confirmation - Shubham Media & Digital Services',
+    to: process.env.EMAIL_USER,
+    subject: `New Enquiry: ${lead?.subject || 'CREAGIG'} from ${lead?.name || 'Visitor'}`,
     html,
-    text: `Thank you for your booking! We will contact you soon to confirm the details.`
+    text: `New enquiry from ${lead?.name || 'Visitor'} (${lead?.phone || lead?.email || ''}): ${lead?.message || ''}`,
   });
 };
 
-// Send booking status update
-exports.sendBookingStatusUpdate = async (booking) => {
+exports.sendBookingConfirmation = async (booking) => {
+  if (!booking?.customerEmail) return null;
+
+  const serviceName = escapeHtml(booking.service?.name || booking.serviceTitle || 'Creative Service');
+  const eventType = escapeHtml(booking.eventType || 'Custom Booking');
+  const eventLocation = escapeHtml(booking.eventLocation || 'Maharashtra');
+  const eventDuration = escapeHtml(booking.eventDuration || 'Standard');
+  const customerName = escapeHtml(booking.customerName || 'Customer');
+  const statusLabel = escapeHtml(booking.status || 'NEW');
+
   const html = `
-    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-      <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 20px; text-align: center;">
-        <h1 style="color: white; margin: 0;">Booking Status Update</h1>
+    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 10px; overflow: hidden;">
+      <div style="background: #090A09; border-bottom: 3px solid #76B900; padding: 20px; text-align: center;">
+        <h1 style="color: #ffffff; margin: 0; font-size: 20px;">Booking Confirmation — CREAGIG</h1>
       </div>
-      
-      <div style="padding: 20px; background: #f9f9f9;">
-        <h2 style="color: #333; margin-top: 0;">Your booking status has been updated</h2>
-        <p>Dear ${booking.customerName},</p>
-        
-        <div style="background: #fff; padding: 15px; border-radius: 5px; margin: 20px 0;">
-          <div style="margin-bottom: 10px;">
-            <strong>Booking ID:</strong> ${booking._id}
-          </div>
-          
-          <div style="margin-bottom: 10px;">
-            <strong>Service:</strong> ${booking.service.name}
-          </div>
-          
-          <div style="margin-bottom: 10px;">
-            <strong>Event Date:</strong> ${new Date(booking.eventDate).toLocaleDateString()}
-          </div>
-          
-          <div style="margin-bottom: 10px;">
-            <strong>New Status:</strong> <span style="color: #667eea; font-weight: bold;">${booking.status.toUpperCase()}</span>
-          </div>
+      <div style="padding: 20px; background: #f9fafb; color: #111827;">
+        <p>Dear ${customerName},</p>
+        <p>Thank you for booking with <strong>CREAGIG</strong>. We have received your request and our studio team is reviewing it:</p>
+        <div style="background: #ffffff; padding: 15px; border-radius: 8px; border: 1px solid #e5e7eb; margin: 16px 0;">
+          <p style="margin: 0 0 8px;"><strong>Service:</strong> ${serviceName}</p>
+          <p style="margin: 0 0 8px;"><strong>Event / Order:</strong> ${eventType}</p>
+          <p style="margin: 0 0 8px;"><strong>Date:</strong> ${booking.eventDate ? new Date(booking.eventDate).toLocaleDateString('en-IN') : 'To be confirmed'}</p>
+          <p style="margin: 0 0 8px;"><strong>Location:</strong> ${eventLocation}</p>
+          <p style="margin: 0 0 8px;"><strong>Duration:</strong> ${eventDuration}</p>
+          <p style="margin: 0;"><strong>Estimated Total:</strong> ₹${booking.totalPrice?.toLocaleString('en-IN') || 'To be confirmed'}</p>
         </div>
-        
-        <p>We will contact you soon with more information about your booking.</p>
+        <p><strong>Status:</strong> <span style="color: #5E9400; font-weight: bold;">${statusLabel}</span></p>
+        <p>Our team will review and reach out shortly. Track live updates anytime in your dashboard at https://creagig.com.</p>
       </div>
-      
-      <div style="background: #333; color: white; padding: 20px; text-align: center;">
-        <p style="margin: 0;">Shubham Media & Digital Services</p>
-        <p style="margin: 5px 0 0 0; font-size: 12px;">Creative Media, Web Dev & Marketing Agency</p>
+      <div style="background: #090A09; color: #d1d5db; padding: 16px; text-align: center; font-size: 12px;">
+        <p style="margin: 0; color: #ffffff; font-weight: bold;">CREAGIG — Shubham Photos &amp; Vighnahartha Photo Studio</p>
+        <p style="margin: 6px 0 0;">Phone / WhatsApp: +91 88303 31309 | https://creagig.com</p>
       </div>
     </div>
   `;
 
   return await sendEmail({
     to: booking.customerEmail,
-    subject: `Booking Status Update - ${booking.status.toUpperCase()}`,
+    subject: 'Booking Confirmation — CREAGIG',
     html,
-    text: `Your booking status has been updated to: ${booking.status.toUpperCase()}`
+    text: `Thank you for booking with CREAGIG! Service: ${booking.service?.name || booking.serviceTitle || 'Creative Service'}. We will contact you shortly.`,
+  });
+};
+
+exports.sendBookingStatusUpdate = async (booking) => {
+  if (!booking?.customerEmail) return null;
+
+  const serviceName = escapeHtml(booking.service?.name || booking.serviceTitle || 'Creative Service');
+  const customerName = escapeHtml(booking.customerName || 'Customer');
+  const statusLabel = escapeHtml((booking.status || 'UPDATED').toUpperCase());
+
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 10px; overflow: hidden;">
+      <div style="background: #090A09; border-bottom: 3px solid #76B900; padding: 20px; text-align: center;">
+        <h1 style="color: #ffffff; margin: 0; font-size: 20px;">Booking Status Update</h1>
+      </div>
+      <div style="padding: 20px; background: #f9fafb; color: #111827;">
+        <p>Dear ${customerName},</p>
+        <p>Your booking on <strong>CREAGIG</strong> has been updated:</p>
+        <div style="background: #ffffff; padding: 15px; border-radius: 8px; border: 1px solid #e5e7eb; margin: 16px 0;">
+          <p style="margin: 0 0 8px;"><strong>Booking ID:</strong> ${escapeHtml(booking._id)}</p>
+          <p style="margin: 0 0 8px;"><strong>Service:</strong> ${serviceName}</p>
+          <p style="margin: 0 0 8px;"><strong>Event Date:</strong> ${booking.eventDate ? new Date(booking.eventDate).toLocaleDateString('en-IN') : 'TBD'}</p>
+          <p style="margin: 0;"><strong>New Status:</strong> <span style="color: #5E9400; font-weight: bold;">${statusLabel}</span></p>
+        </div>
+        <p>Visit your client dashboard at https://creagig.com for full details or call +91 88303 31309.</p>
+      </div>
+      <div style="background: #090A09; color: #d1d5db; padding: 16px; text-align: center; font-size: 12px;">
+        <p style="margin: 0; color: #ffffff; font-weight: bold;">CREAGIG</p>
+        <p style="margin: 4px 0 0;">Create • Innovate • Connect | https://creagig.com</p>
+      </div>
+    </div>
+  `;
+
+  return await sendEmail({
+    to: booking.customerEmail,
+    subject: `CREAGIG Booking Update — ${statusLabel}`,
+    html,
+    text: `Your CREAGIG booking (${booking._id}) status has been updated to: ${statusLabel}`,
   });
 };
