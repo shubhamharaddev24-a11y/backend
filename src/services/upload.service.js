@@ -1,39 +1,52 @@
 const cloudinary = require('cloudinary').v2;
 const multer = require('multer');
+const crypto = require('crypto');
 const { CloudinaryStorage } = require('multer-storage-cloudinary');
 const ApiError = require('../utils/ApiError');
 const fs = require('fs');
 const path = require('path');
 
+// Strict allow-lists (SVG intentionally excluded to prevent stored XSS)
+const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.mp4', '.mov']);
+const ALLOWED_MIMETYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'video/mp4',
+  'video/quicktime'
+]);
+
+const makeSafeFilename = (prefix = 'media') => {
+  const safePrefix = String(prefix).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) || 'media';
+  return `${safePrefix}-${Date.now()}-${crypto.randomBytes(8).toString('hex')}`;
+};
+
 // Determine if we should use Cloudinary based on environment credentials
-const useCloudinary = process.env.CLOUDINARY_API_KEY && 
+const useCloudinary = process.env.CLOUDINARY_API_KEY &&
                       !process.env.CLOUDINARY_API_KEY.includes('your-cloudinary') &&
-                      process.env.CLOUDINARY_CLOUD_NAME && 
+                      process.env.CLOUDINARY_CLOUD_NAME &&
                       !process.env.CLOUDINARY_CLOUD_NAME.includes('your-cloudinary');
 
 let storage;
 
 if (useCloudinary) {
-  // Configure Cloudinary
   cloudinary.config({
     cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
     api_key: process.env.CLOUDINARY_API_KEY,
-    api_secret: process.env.CLOUDINARY_API_SECRET,
+    api_secret: process.env.CLOUDINARY_API_SECRET
   });
 
   storage = new CloudinaryStorage({
-    cloudinary: cloudinary,
+    cloudinary,
     params: {
       folder: 'shubham-photos',
       allowed_formats: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'mp4', 'mov'],
-      public_id: (req, file) => {
-        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-        return `${file.fieldname}-${uniqueSuffix}`;
-      },
-    },
+      public_id: (req, file) => makeSafeFilename(file.fieldname)
+    }
   });
 } else {
-  // Fallback: Local Disk Storage
   const uploadDir = process.env.NODE_ENV === 'production'
     ? path.join('/tmp', 'public/uploads')
     : path.join(__dirname, '../../public/uploads');
@@ -43,7 +56,7 @@ if (useCloudinary) {
       fs.mkdirSync(uploadDir, { recursive: true });
     }
   } catch (err) {
-    console.warn('⚠️ Could not create local upload directory (this is normal on serverless platforms):', err.message);
+    console.warn('⚠️ Could not create local upload directory:', err.message);
   }
 
   storage = multer.diskStorage({
@@ -51,85 +64,73 @@ if (useCloudinary) {
       cb(null, uploadDir);
     },
     filename: (req, file, cb) => {
-      const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-      const ext = path.extname(file.originalname);
-      cb(null, `${file.fieldname}-${uniqueSuffix}${ext}`);
+      const ext = path.extname(file.originalname || '').toLowerCase();
+      const safeExt = ALLOWED_EXTENSIONS.has(ext) ? ext : '.bin';
+      cb(null, `${makeSafeFilename(file.fieldname)}${safeExt}`);
     }
   });
 }
 
-// Initialize multer
+// Initialize multer with strict extension + MIME validation
 const upload = multer({
-  storage: storage,
+  storage,
   limits: {
     fileSize: 10 * 1024 * 1024, // 10MB limit
+    files: 10
   },
   fileFilter: (req, file, cb) => {
-    // Allowed file types
-    const allowedTypes = /jpeg|jpg|png|gif|webp|mp4|mov/;
-    const extname = allowedTypes.test(file.originalname.toLowerCase());
-    const mimetype = allowedTypes.test(file.mimetype);
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const mime = String(file.mimetype || '').toLowerCase();
 
-    if (mimetype && extname) {
+    if (ALLOWED_EXTENSIONS.has(ext) && ALLOWED_MIMETYPES.has(mime)) {
       return cb(null, true);
-    } else {
-      cb(new ApiError(400, 'Invalid file type. Only images and videos are allowed.'));
     }
-  },
+    return cb(new ApiError(400, 'Invalid file type. Only JPG, PNG, GIF, WebP, MP4, and MOV files are allowed.'));
+  }
 });
 
-// Single file upload
 exports.uploadSingle = (fieldName) => upload.single(fieldName);
-
-// Multiple files upload
 exports.uploadMultiple = (fieldName, maxCount = 5) => upload.array(fieldName, maxCount);
 
-// Helper to get correct file URL (Cloudinary path vs local absolute URL)
 exports.getFileUrl = (file, req) => {
   if (useCloudinary) {
-    return file.path; // Cloudinary secure URL is stored in path by multer-storage-cloudinary
+    return file.path;
   }
-  // Local serving URL: http://<host>/uploads/<filename>
   const host = req.get('host');
   return `${req.protocol}://${host}/uploads/${file.filename}`;
 };
 
-// Delete file from Cloudinary (with local storage safety check)
 exports.deleteFile = async (publicId) => {
   if (!useCloudinary) {
-    // Local storage fallback: locate and delete file if it matches publicId/filename
     try {
-      const filePath = path.join(__dirname, '../../public/uploads', path.basename(publicId));
+      const filePath = path.join(__dirname, '../../public/uploads', path.basename(String(publicId)));
       if (fs.existsSync(filePath)) {
         fs.unlinkSync(filePath);
       }
       return { result: 'ok' };
     } catch (err) {
-      console.error('Error deleting local file:', err);
+      console.error('Error deleting local file:', err.message);
       return { result: 'failed' };
     }
   }
 
   try {
-    const result = await cloudinary.uploader.destroy(publicId);
-    return result;
+    return await cloudinary.uploader.destroy(publicId);
   } catch (error) {
-    console.error('Error deleting file from Cloudinary:', error);
+    console.error('Error deleting file from Cloudinary:', error.message);
     throw new ApiError(500, 'Failed to delete file');
   }
 };
 
-// Get file info
 exports.getFileInfo = async (publicId) => {
   if (!useCloudinary) {
     return { public_id: publicId, local: true };
   }
 
   try {
-    const result = await cloudinary.api.resource(publicId);
-    return result;
+    return await cloudinary.api.resource(publicId);
   } catch (error) {
-    console.error('Error getting file info from Cloudinary:', error);
+    console.error('Error getting file info from Cloudinary:', error.message);
     throw new ApiError(404, 'File not found');
   }
 };

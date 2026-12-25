@@ -49,4 +49,8 @@ if (missingEnvVars.length > 0) {
   process.exit(1);
 }
 
+if (env.NODE_ENV === 'production' && (!env.JWT_SECRET || env.JWT_SECRET.length < 32)) {
+  console.warn('⚠️ SECURITY WARNING: JWT_SECRET should be at least 32 random characters in production.');
+}
+
 module.exports = env;

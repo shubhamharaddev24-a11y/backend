@@ -31,11 +31,88 @@ const calculateAuthoritativeServicePrice = (service, duration, submittedBudget) 
   return Math.max(basePrice, Math.round(basePrice * (mult(duration) / mult(service.duration))));
 };
 
+const pickAllowed = (source, allowedKeys) => {
+  const result = {};
+  for (const key of allowedKeys) {
+    if (source && Object.prototype.hasOwnProperty.call(source, key) && source[key] !== undefined) {
+      result[key] = source[key];
+    }
+  }
+  return result;
+};
+
+const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const BOOKING_CREATE_PUBLIC_FIELDS = [
+  'customerName',
+  'customerEmail',
+  'customerPhone',
+  'service',
+  'title',
+  'category',
+  'eventType',
+  'eventDate',
+  'eventLocation',
+  'eventDuration',
+  'guestCount',
+  'budget',
+  'message'
+];
+
+const BOOKING_ADMIN_EXTRA_FIELDS = [
+  'status',
+  'commissionRate',
+  'expiryHours',
+  'advancePercent',
+  'internalNotes',
+  'assignedTo',
+  'fulfillmentType',
+  'expenses',
+  'targetCreatorPayout'
+];
+
+const BOOKING_ADMIN_UPDATE_FIELDS = [
+  'customerName',
+  'customerEmail',
+  'customerPhone',
+  'service',
+  'title',
+  'category',
+  'eventType',
+  'eventDate',
+  'eventLocation',
+  'eventDuration',
+  'guestCount',
+  'budget',
+  'totalPrice',
+  'sellingPrice',
+  'message',
+  'status',
+  'assignedTo',
+  'commissionRate',
+  'expenses',
+  'advancePercent',
+  'internalNotes',
+  'fulfillmentType'
+];
+
+const BOOKING_ALLOWED_SORT = new Set(['createdAt', 'eventDate', 'totalPrice', 'status', 'updatedAt', 'expiresAt']);
+
 // Create booking / Post Marketplace Order
 exports.createBooking = asyncHandler(async (req, res, next) => {
-  const bookingData = { ...req.body };
+  const isAdmin = Boolean(req.user && req.user.role === 'admin');
+  const bookingData = pickAllowed(
+    req.body,
+    isAdmin ? [...BOOKING_CREATE_PUBLIC_FIELDS, ...BOOKING_ADMIN_EXTRA_FIELDS] : BOOKING_CREATE_PUBLIC_FIELDS
+  );
 
-  // Get service details if service is specified and compute duration-aware price
+  // Sanitize budget numeric bounds
+  if (bookingData.budget !== undefined) {
+    const numBudget = Number(bookingData.budget);
+    bookingData.budget = Number.isFinite(numBudget) && numBudget >= 0 ? Math.min(numBudget, 50000000) : 0;
+  }
+
+  // Get service details if service is specified and compute authoritative server-side price
   if (bookingData.service) {
     const service = await Service.findById(bookingData.service);
     if (service) {
@@ -48,7 +125,7 @@ exports.createBooking = asyncHandler(async (req, res, next) => {
     }
   }
 
-  // Set totalPrice from budget if not set
+  // Set totalPrice from validated budget if not set by a service record
   if (!bookingData.totalPrice && bookingData.budget) {
     bookingData.totalPrice = Number(bookingData.budget);
   }
@@ -69,20 +146,30 @@ exports.createBooking = asyncHandler(async (req, res, next) => {
   // Set title fallback
   if (!bookingData.title) {
     const typeLabel = bookingData.eventType ? bookingData.eventType.replace('-', ' ').toUpperCase() : 'CREATIVE SERVICE';
-    bookingData.title = `${typeLabel} in ${bookingData.eventLocation || 'Thane / Mumbai'}`;
+    bookingData.title = `${typeLabel} in ${bookingData.eventLocation || 'Thane / Mumbai'}`.slice(0, 150);
   }
 
-  // Calculate commission fees (10% default platform commission)
-  const price = bookingData.totalPrice || bookingData.budget || 0;
-  const rate = bookingData.commissionRate !== undefined ? Number(bookingData.commissionRate) : 10;
+  // Calculate commission fees (server-controlled; only admin may override commissionRate)
+  const price = Math.max(0, Number(bookingData.totalPrice || bookingData.budget || 0));
+  const rawRate = isAdmin && bookingData.commissionRate !== undefined ? Number(bookingData.commissionRate) : 10;
+  const rate = Number.isFinite(rawRate) ? Math.min(100, Math.max(0, rawRate)) : 10;
+  bookingData.commissionRate = rate;
   bookingData.platformFee = Math.round((price * rate) / 100);
   bookingData.freelancerPayout = Math.max(0, price - bookingData.platformFee);
 
-  // Set expiry timestamp and review status
-  const hours = bookingData.expiryHours ? Number(bookingData.expiryHours) : 24;
+  // Force clean initial payment & payout ledger (prevents client-side tampering)
+  bookingData.advancePaid = 0;
+  bookingData.balanceDue = price;
+  bookingData.paymentStatus = 'unpaid';
+  bookingData.payments = [];
+  bookingData.creatorPayoutStatus = 'pending';
 
-  if (req.user && req.user.role === 'admin') {
-    // Orders posted directly by Admin are launched immediately
+  // Set expiry timestamp and review status
+  const rawHours = isAdmin && bookingData.expiryHours ? Number(bookingData.expiryHours) : 24;
+  const hours = Number.isFinite(rawHours) ? Math.min(720, Math.max(1, rawHours)) : 24;
+  bookingData.expiryHours = hours;
+
+  if (isAdmin) {
     bookingData.status = bookingData.status || 'open';
     bookingData.isLaunched = true;
     bookingData.adminApproved = true;
@@ -94,7 +181,7 @@ exports.createBooking = asyncHandler(async (req, res, next) => {
     bookingData.status = 'pending';
     bookingData.isLaunched = false;
     bookingData.adminApproved = false;
-    bookingData.expiresAt = null; // Countdown timer starts only when Admin launches
+    bookingData.expiresAt = null;
   }
 
   // Create new booking
@@ -119,18 +206,21 @@ exports.createBooking = asyncHandler(async (req, res, next) => {
 
 // Get all bookings (Admin)
 exports.getAllBookings = asyncHandler(async (req, res, next) => {
-  const { page = 1, limit = 50, status, category, sortBy = 'createdAt' } = req.query;
+  const { status, category, sortBy = 'createdAt' } = req.query;
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+  const safeSortBy = BOOKING_ALLOWED_SORT.has(String(sortBy)) ? String(sortBy) : 'createdAt';
 
   const filter = {};
-  if (status) filter.status = status;
-  if (category) filter.category = category;
+  if (typeof status === 'string' && status) filter.status = status;
+  if (typeof category === 'string' && category) filter.category = category;
 
   const skip = (page - 1) * limit;
 
   const bookings = await Booking.find(filter)
-    .sort({ [sortBy]: -1 })
+    .sort({ [safeSortBy]: -1 })
     .skip(skip)
-    .limit(parseInt(limit))
+    .limit(limit)
     .populate('service', 'name price category')
     .populate('client', 'name email phone')
     .populate('claimedBy', 'name email phone payoutDetails')
@@ -142,8 +232,8 @@ exports.getAllBookings = asyncHandler(async (req, res, next) => {
     ApiResponse.success({
       bookings,
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page,
+        limit,
         total,
         pages: Math.ceil(total / limit)
       }
@@ -206,9 +296,10 @@ exports.updateBookingStatus = asyncHandler(async (req, res, next) => {
 
 // Update booking
 exports.updateBooking = asyncHandler(async (req, res, next) => {
+  const safeUpdate = pickAllowed(req.body, BOOKING_ADMIN_UPDATE_FIELDS);
   const booking = await Booking.findByIdAndUpdate(
     req.params.id,
-    req.body,
+    safeUpdate,
     { new: true, runValidators: true }
   ).populate('service', 'name price category')
    .populate('assignedTo', 'name email');
@@ -319,35 +410,49 @@ exports.getAvailableOrders = asyncHandler(async (req, res, next) => {
     ];
   }
 
-  if (search) {
-    const searchOr = [
-      { title: { $regex: search, $options: 'i' } },
-      { eventLocation: { $regex: search, $options: 'i' } },
-      { eventType: { $regex: search, $options: 'i' } }
-    ];
-    if (filter.$or) {
-      filter.$and = [{ $or: filter.$or }, { $or: searchOr }];
-      delete filter.$or;
-    } else {
-      filter.$or = searchOr;
+  if (search && typeof search === 'string') {
+    const safeSearch = escapeRegex(search.trim().slice(0, 80));
+    if (safeSearch) {
+      const searchOr = [
+        { title: { $regex: safeSearch, $options: 'i' } },
+        { eventLocation: { $regex: safeSearch, $options: 'i' } },
+        { eventType: { $regex: safeSearch, $options: 'i' } }
+      ];
+      if (filter.$or) {
+        filter.$and = [{ $or: filter.$or }, { $or: searchOr }];
+        delete filter.$or;
+      } else {
+        filter.$or = searchOr;
+      }
     }
   }
 
   const orders = await Booking.find(filter)
     .sort({ expiresAt: 1 }) // Expiring soonest on top
+    .limit(100)
     .populate('client', 'name city')
     .populate('service', 'name price category');
 
-  // Map to include calculated seconds remaining, quote count, and strict contact masking
+  // Strict PII & internal financial masking on public marketplace feed
   const ordersWithTimers = orders.map(order => {
     const obj = order.toObject();
     const remainingMs = new Date(order.expiresAt).getTime() - Date.now();
     obj.secondsRemaining = Math.max(0, Math.floor(remainingMs / 1000));
     obj.quotesCount = (order.quotations || []).length;
-    // Mask client contact details until Admin assigns a creator
     delete obj.customerPhone;
     delete obj.customerEmail;
     delete obj.internalNotes;
+    delete obj.notes;
+    delete obj.payments;
+    delete obj.quotations;
+    delete obj.advancePaid;
+    delete obj.balanceDue;
+    delete obj.creatorPayoutRef;
+    delete obj.expenses;
+    delete obj.netMargin;
+    delete obj.sellingPrice;
+    delete obj.platformFee;
+    delete obj.commissionRate;
     obj.contactMasked = true;
     return obj;
   });
@@ -419,7 +524,8 @@ exports.submitQuotation = asyncHandler(async (req, res, next) => {
 
   const order = await Booking.findOne({
     _id: id,
-    status: { $in: ['open', 'pending'] },
+    status: 'open',
+    isLaunched: { $ne: false },
     expiresAt: { $gt: now }
   });
 
@@ -487,11 +593,17 @@ exports.acceptQuotation = asyncHandler(async (req, res, next) => {
     return next(new ApiError(404, 'Order not found'));
   }
 
-  const isClient = (order.client && order.client.toString() === req.user._id.toString()) || (order.customerEmail === req.user.email);
+  const isClient =
+    (order.client && order.client.toString() === req.user._id.toString()) ||
+    (order.customerEmail && order.customerEmail.toLowerCase() === (req.user.email || '').toLowerCase());
   const isAdmin = req.user.role === 'admin';
 
   if (!isClient && !isAdmin) {
     return next(new ApiError(403, 'Only the client who posted this enquiry can accept a quotation.'));
+  }
+
+  if (!['open', 'pending'].includes(order.status)) {
+    return next(new ApiError(400, `Cannot accept a quotation on an order that is already ${order.status}.`));
   }
 
   const quote = order.quotations.id(quoteId);
@@ -570,8 +682,9 @@ exports.getMyFreelancerOrders = asyncHandler(async (req, res, next) => {
   let completedCount = 0;
   let activeCount = 0;
 
+  const myId = req.user._id.toString();
   orders.forEach(ord => {
-    if (ord.claimedBy && ord.claimedBy.toString() === req.user._id.toString()) {
+    if (ord.claimedBy && ord.claimedBy.toString() === myId) {
       if (ord.status === 'completed') {
         totalEarnings += (ord.freelancerPayout || ord.budget || 0);
         completedCount++;
@@ -581,9 +694,31 @@ exports.getMyFreelancerOrders = asyncHandler(async (req, res, next) => {
     }
   });
 
+  // Mask client PII, payments, internal notes & competing quotes unless this creator won the order
+  const sanitizedOrders = orders.map(ord => {
+    const obj = ord.toObject();
+    const isWinner = obj.claimedBy && obj.claimedBy.toString() === myId;
+    if (!isWinner) {
+      delete obj.customerPhone;
+      delete obj.customerEmail;
+      delete obj.internalNotes;
+      delete obj.notes;
+      delete obj.payments;
+      if (obj.client && typeof obj.client === 'object') {
+        delete obj.client.email;
+        delete obj.client.phone;
+      }
+      obj.quotations = (obj.quotations || []).filter(
+        q => q.provider && q.provider.toString() === myId
+      );
+      obj.contactMasked = true;
+    }
+    return obj;
+  });
+
   res.status(200).json(
     ApiResponse.success({
-      orders,
+      orders: sanitizedOrders,
       stats: {
         totalClaimed,
         completedCount,
@@ -617,8 +752,8 @@ exports.completeOrder = asyncHandler(async (req, res, next) => {
     return next(new ApiError(400, 'This order is already marked as completed.'));
   }
 
-  if (order.status === 'cancelled' || order.status === 'expired') {
-    return next(new ApiError(400, `Cannot complete an order that is ${order.status}.`));
+  if (!['claimed', 'confirmed', 'in_progress'].includes(order.status)) {
+    return next(new ApiError(400, `Cannot complete an order while its status is ${order.status}.`));
   }
 
   order.status = 'completed';
@@ -879,9 +1014,18 @@ exports.submitOrderPayment = asyncHandler(async (req, res, next) => {
     return next(new ApiError(400, 'Please enter a valid 12-digit UPI UTR / Transaction Reference ID'));
   }
 
-  // Note: When Razorpay keys are configured later, Razorpay signature verification marks status = 'verified' automatically.
-  // For now: demo_gateway or Admin-recorded payments verify immediately; upi_manual goes to Admin verification queue.
-  const autoVerify = method === 'demo_gateway' || isAdmin;
+  // SECURITY: Never allow clients to self-verify fake demo payments in production.
+  // Only Admins or explicit non-production dev mode (ALLOW_DEMO_PAYMENTS=true) can auto-verify.
+  const allowDemoAutoVerify =
+    method === 'demo_gateway' &&
+    process.env.NODE_ENV !== 'production' &&
+    process.env.ALLOW_DEMO_PAYMENTS === 'true';
+
+  if (method === 'demo_gateway' && !isAdmin && !allowDemoAutoVerify) {
+    return next(new ApiError(400, 'Online demo checkout is disabled in production. Please pay via UPI and submit your 12-digit UTR for verification.'));
+  }
+
+  const autoVerify = isAdmin || allowDemoAutoVerify;
   const paymentEntry = {
     type: ['advance', 'balance', 'full'].includes(type) ? type : 'advance',
     amount: payAmount,

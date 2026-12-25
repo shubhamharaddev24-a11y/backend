@@ -4,11 +4,14 @@ const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
 const emailService = require('../services/email.service');
 
+const ALLOWED_LEAD_SORT = new Set(['createdAt', 'name', 'status', 'priority', 'updatedAt']);
+const ALLOWED_LEAD_UPDATE_FIELDS = ['status', 'priority', 'assignedTo', 'followUpDate', 'subject', 'service', 'message'];
+
 // Create lead
 exports.createLead = asyncHandler(async (req, res, next) => {
   const { name, email, phone, subject, service, preferredDate, message, source } = req.body;
+  const safeSource = ['website', 'phone', 'referral', 'social'].includes(source) ? source : 'website';
 
-  // Create new lead
   const newLead = await Lead.create({
     name,
     email: email || '',
@@ -17,15 +20,13 @@ exports.createLead = asyncHandler(async (req, res, next) => {
     subject: subject || service || '',
     preferredDate: preferredDate || undefined,
     message: message || '',
-    source: source || 'website'
+    source: safeSource
   });
 
-  // Send email notification
   try {
     await emailService.sendLeadNotification(newLead);
   } catch (error) {
-    console.error('Failed to send lead notification email:', error);
-    // Don't fail the request if email fails
+    console.error('Failed to send lead notification email:', error.message);
   }
 
   res.status(201).json(
@@ -35,15 +36,18 @@ exports.createLead = asyncHandler(async (req, res, next) => {
 
 // Get all leads
 exports.getAllLeads = asyncHandler(async (req, res, next) => {
-  const { page = 1, limit = 10, status, sortBy = 'createdAt' } = req.query;
+  const { status, sortBy = 'createdAt' } = req.query;
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
+  const safeSortBy = ALLOWED_LEAD_SORT.has(String(sortBy)) ? String(sortBy) : 'createdAt';
 
-  const filter = status ? { status } : {};
+  const filter = typeof status === 'string' && status ? { status } : {};
   const skip = (page - 1) * limit;
 
   const leads = await Lead.find(filter)
-    .sort({ [sortBy]: -1 })
+    .sort({ [safeSortBy]: -1 })
     .skip(skip)
-    .limit(parseInt(limit))
+    .limit(limit)
     .populate('assignedTo', 'name email');
 
   const total = await Lead.countDocuments(filter);
@@ -52,8 +56,8 @@ exports.getAllLeads = asyncHandler(async (req, res, next) => {
     ApiResponse.success({
       leads,
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page,
+        limit,
         total,
         pages: Math.ceil(total / limit)
       }
@@ -80,11 +84,11 @@ exports.updateLeadStatus = asyncHandler(async (req, res, next) => {
 
   const lead = await Lead.findByIdAndUpdate(
     req.params.id,
-    { 
+    {
       status,
       $push: {
         notes: {
-          content: notes || `Status changed to ${status}`,
+          content: typeof notes === 'string' && notes.trim() ? notes.trim().slice(0, 1000) : `Status changed to ${status}`,
           addedBy: req.user.id,
           createdAt: new Date()
         }
@@ -142,22 +146,29 @@ exports.getLeadStats = asyncHandler(async (req, res, next) => {
 exports.getPublicTestimonials = asyncHandler(async (req, res, next) => {
   const testimonials = await Lead.find({
     status: 'replied',
-    'message': { $exists: true, $ne: '' }
+    message: { $exists: true, $ne: '' }
   })
-  .select('name message createdAt')
-  .sort({ createdAt: -1 })
-  .limit(6);
+    .select('name message createdAt')
+    .sort({ createdAt: -1 })
+    .limit(6);
 
   res.status(200).json(
     ApiResponse.success(testimonials, 'Testimonials retrieved successfully')
   );
 });
 
-// Update lead (for assigning leads to users)
+// Update lead (strict field whitelist)
 exports.updateLead = asyncHandler(async (req, res, next) => {
+  const safeUpdate = {};
+  for (const field of ALLOWED_LEAD_UPDATE_FIELDS) {
+    if (req.body[field] !== undefined) {
+      safeUpdate[field] = req.body[field];
+    }
+  }
+
   const lead = await Lead.findByIdAndUpdate(
     req.params.id,
-    req.body,
+    safeUpdate,
     { new: true, runValidators: true }
   ).populate('assignedTo', 'name email');
 
@@ -169,4 +180,3 @@ exports.updateLead = asyncHandler(async (req, res, next) => {
     ApiResponse.success(lead, 'Lead updated successfully')
   );
 });
-

@@ -1,6 +1,16 @@
 const ContentSection = require('../models/Content.model');
+const sharp = require('sharp');
 const fs = require('fs');
 const path = require('path');
+
+const ALLOWED_SECTION_KEYS = new Set([
+  'hero_slides',
+  'portfolio_items',
+  'services_list',
+  'testimonials',
+  'studio_info',
+  'home_showcase_portraits'
+]);
 
 // @desc    Get all website content sections
 // @route   GET /api/content/sections
@@ -14,13 +24,13 @@ exports.getAllSections = async (req, res) => {
     });
     return res.status(200).json({
       success: true,
-      data: sectionsMap,
+      data: sectionsMap
     });
   } catch (error) {
+    console.error('Failed to fetch content sections:', error.message);
     return res.status(500).json({
       success: false,
-      message: 'Failed to fetch content sections',
-      error: error.message,
+      message: 'Failed to fetch content sections'
     });
   }
 };
@@ -31,22 +41,22 @@ exports.getAllSections = async (req, res) => {
 exports.getSectionByKey = async (req, res) => {
   try {
     const { sectionKey } = req.params;
-    let section = await ContentSection.findOne({ sectionKey });
-    if (!section) {
-      return res.status(200).json({
-        success: true,
-        data: null,
+    if (!ALLOWED_SECTION_KEYS.has(sectionKey)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid section key'
       });
     }
+    const section = await ContentSection.findOne({ sectionKey });
     return res.status(200).json({
       success: true,
-      data: section,
+      data: section || null
     });
   } catch (error) {
+    console.error('Failed to fetch section content:', error.message);
     return res.status(500).json({
       success: false,
-      message: 'Failed to fetch section content',
-      error: error.message,
+      message: 'Failed to fetch section content'
     });
   }
 };
@@ -57,6 +67,13 @@ exports.getSectionByKey = async (req, res) => {
 exports.updateSection = async (req, res) => {
   try {
     const { sectionKey } = req.params;
+    if (!ALLOWED_SECTION_KEYS.has(sectionKey)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid section key'
+      });
+    }
+
     const { title, subtitle, description, items, metadata } = req.body;
 
     const section = await ContentSection.findOneAndUpdate(
@@ -68,7 +85,7 @@ exports.updateSection = async (req, res) => {
         description,
         items,
         metadata,
-        lastUpdatedBy: req.user?._id,
+        lastUpdatedBy: req.user?._id
       },
       { new: true, upsert: true, runValidators: true }
     );
@@ -76,18 +93,16 @@ exports.updateSection = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: `Section '${sectionKey}' updated successfully`,
-      data: section,
+      data: section
     });
   } catch (error) {
+    console.error('Failed to update section content:', error.message);
     return res.status(500).json({
       success: false,
-      message: 'Failed to update section content',
-      error: error.message,
+      message: 'Failed to update section content'
     });
   }
 };
-
-const sharp = require('sharp');
 
 // @desc    Upload website image asset
 // @route   POST /api/content/upload
@@ -97,17 +112,17 @@ exports.uploadImage = async (req, res) => {
     if (!req.file) {
       return res.status(400).json({
         success: false,
-        message: 'Please attach a media file',
+        message: 'Please attach a media file'
       });
     }
 
     // 1. Cloudinary upload (production)
-    if (req.file.path && (req.file.path.startsWith('http://') || req.file.path.startsWith('https://'))) {
+    if (req.file.path && (req.file.path.startsWith('https://') || req.file.path.startsWith('http://'))) {
       return res.status(201).json({
         success: true,
         message: 'Media uploaded to Cloudinary successfully',
         imageUrl: req.file.path,
-        filename: req.file.filename || path.basename(req.file.path),
+        filename: req.file.filename || path.basename(req.file.path)
       });
     }
 
@@ -117,7 +132,7 @@ exports.uploadImage = async (req, res) => {
         success: true,
         message: 'Video uploaded successfully',
         imageUrl: `/uploads/${req.file.filename}`,
-        filename: req.file.filename,
+        filename: req.file.filename
       });
     }
 
@@ -134,27 +149,24 @@ exports.uploadImage = async (req, res) => {
         .toFile(outputPath);
 
       if (fs.existsSync(outputPath)) {
-        fs.unlinkSync(originalPath); // remove huge raw file
+        fs.unlinkSync(originalPath);
         finalFilename = outputFilename;
       }
     } catch (sharpError) {
       console.warn('Sharp optimization fallback:', sharpError.message);
     }
 
-    // Relative static URL path served by Express
-    const imageUrl = `/uploads/${finalFilename}`;
-
     return res.status(201).json({
       success: true,
       message: 'Image uploaded & optimized successfully',
-      imageUrl,
-      filename: finalFilename,
+      imageUrl: `/uploads/${finalFilename}`,
+      filename: finalFilename
     });
   } catch (error) {
+    console.error('Media upload failed:', error.message);
     return res.status(500).json({
       success: false,
-      message: 'Media upload failed',
-      error: error.message,
+      message: 'Media upload failed'
     });
   }
 };
