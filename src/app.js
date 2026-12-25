@@ -15,8 +15,8 @@ const ApiError = require('./utils/ApiError');
 
 // Strict allowed origins (no broad wildcard for arbitrary *.vercel.app projects)
 const allowedOrigins = [
-  'https://creagig.com',
-  'https://www.creagig.com',
+  'https://coregig.in',
+  'https://www.coregig.in',
   'https://frontend-smoky-eight-54.vercel.app',
   env.FRONTEND_URL,
   ...(env.NODE_ENV !== 'production' ? ['http://localhost:5173', 'http://localhost:3000'] : [])
