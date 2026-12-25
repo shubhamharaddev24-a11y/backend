@@ -1,11 +1,11 @@
 const express = require('express');
 const serviceController = require('../controllers/service.controller');
-const { protect, restrictTo } = require('../middlewares/auth.middleware');
+const { protect, restrictTo, optionalAuth } = require('../middlewares/auth.middleware');
 
 const router = express.Router();
 
-// Public routes
-router.get('/', serviceController.getAllServices);
+// Public routes (optionalAuth allows admins to view inactive services via ?includeInactive=true)
+router.get('/', optionalAuth, serviceController.getAllServices);
 router.get('/categories', serviceController.getServiceCategories);
 router.get('/:id', serviceController.getServiceById);
 
@@ -16,4 +16,3 @@ router.delete('/:id', protect, restrictTo('admin'), serviceController.deleteServ
 router.patch('/:id/toggle-active', protect, restrictTo('admin'), serviceController.toggleServiceActive);
 
 module.exports = router;
-

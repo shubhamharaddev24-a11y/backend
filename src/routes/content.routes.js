@@ -3,6 +3,7 @@ const router = express.Router();
 const contentController = require('../controllers/content.controller');
 const { protect, restrictTo } = require('../middlewares/auth.middleware');
 const { uploadSingle } = require('../services/upload.service');
+const { uploadLimiter } = require('../middlewares/rateLimit.middleware');
 
 // Middleware wrapper for handling Multer errors cleanly from uploadSingle
 const handleUpload = (req, res, next) => {
@@ -10,7 +11,7 @@ const handleUpload = (req, res, next) => {
     if (err) {
       return res.status(400).json({
         success: false,
-        message: err.message || 'File upload error',
+        message: err.message || 'File upload error'
       });
     }
     next();
@@ -26,6 +27,6 @@ router.use(protect);
 router.use(restrictTo('admin'));
 
 router.put('/sections/:sectionKey', contentController.updateSection);
-router.post('/upload', handleUpload, contentController.uploadImage);
+router.post('/upload', uploadLimiter, handleUpload, contentController.uploadImage);
 
 module.exports = router;

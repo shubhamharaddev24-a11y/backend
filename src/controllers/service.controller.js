@@ -3,10 +3,37 @@ const ApiResponse = require('../utils/ApiResponse');
 const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
 
+const ALLOWED_SERVICE_SORT = new Set(['sortOrder', 'name', 'price', 'createdAt', 'category']);
+const ALLOWED_SERVICE_FIELDS = [
+  'name',
+  'description',
+  'category',
+  'price',
+  'minPrice',
+  'duration',
+  'features',
+  'images',
+  'includes',
+  'deliveryTime',
+  'isActive',
+  'sortOrder',
+  'tags'
+];
+
+const pickServiceFields = (body) => {
+  const data = {};
+  for (const field of ALLOWED_SERVICE_FIELDS) {
+    if (body && body[field] !== undefined) {
+      data[field] = body[field];
+    }
+  }
+  return data;
+};
+
 // Create service
 exports.createService = asyncHandler(async (req, res, next) => {
   const serviceData = {
-    ...req.body,
+    ...pickServiceFields(req.body),
     createdBy: req.user.id
   };
 
@@ -19,22 +46,26 @@ exports.createService = asyncHandler(async (req, res, next) => {
 
 // Get all services
 exports.getAllServices = asyncHandler(async (req, res, next) => {
-  const { page = 1, limit = 100, category, sortBy = 'sortOrder', includeInactive } = req.query;
+  const { category, sortBy = 'sortOrder', includeInactive } = req.query;
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 100));
+  const safeSortBy = ALLOWED_SERVICE_SORT.has(String(sortBy)) ? String(sortBy) : 'sortOrder';
 
   const filter = {};
-  if (includeInactive !== 'true') {
+  const isAdmin = Boolean(req.user && req.user.role === 'admin');
+  if (!(isAdmin && includeInactive === 'true')) {
     filter.isActive = true;
   }
-  if (category) {
+  if (typeof category === 'string' && category) {
     filter.category = category;
   }
 
   const skip = (page - 1) * limit;
 
   const services = await Service.find(filter)
-    .sort({ [sortBy]: 1, name: 1 })
+    .sort({ [safeSortBy]: 1, name: 1 })
     .skip(skip)
-    .limit(parseInt(limit))
+    .limit(limit)
     .select('name description category price minPrice duration features images includes deliveryTime tags isActive sortOrder');
 
   const total = await Service.countDocuments(filter);
@@ -43,8 +74,8 @@ exports.getAllServices = asyncHandler(async (req, res, next) => {
     ApiResponse.success({
       services,
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page,
+        limit,
         total,
         pages: Math.ceil(total / limit)
       }
@@ -69,7 +100,7 @@ exports.getServiceById = asyncHandler(async (req, res, next) => {
 exports.updateService = asyncHandler(async (req, res, next) => {
   const service = await Service.findByIdAndUpdate(
     req.params.id,
-    req.body,
+    pickServiceFields(req.body),
     { new: true, runValidators: true }
   );
 

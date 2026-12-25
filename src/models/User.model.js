@@ -81,20 +81,33 @@ const userSchema = new mongoose.Schema({
     type: Boolean,
     default: true
   },
+  passwordChangedAt: {
+    type: Date
+  },
   lastLogin: {
     type: Date
   }
 }, {
   timestamps: true,
-  toJSON: { virtuals: true },
+  toJSON: {
+    virtuals: true,
+    transform: (doc, ret) => {
+      delete ret.password;
+      delete ret.__v;
+      return ret;
+    }
+  },
   toObject: { virtuals: true }
 });
 
-// Hash password before saving
+// Hash password before saving and track passwordChangedAt
 userSchema.pre('save', async function(next) {
   if (!this.isModified('password')) return next();
-  
+
   this.password = await bcrypt.hash(this.password, 12);
+  if (!this.isNew) {
+    this.passwordChangedAt = new Date(Date.now() - 1000);
+  }
   next();
 });
 
