@@ -20,7 +20,7 @@ router.use('/content', contentRoutes);
 // API documentation route
 router.get('/', (req, res) => {
   res.json({
-    message: 'CREAGIG API',
+    message: 'COREGIG API',
     version: '1.0.0',
     endpoints: {
       auth: '/api/auth',
@@ -30,7 +30,7 @@ router.get('/', (req, res) => {
       tasks: '/api/tasks',
       content: '/api/content'
     },
-    documentation: 'https://creagig.com'
+    documentation: 'https://coregig.in'
   });
 });
 
