@@ -326,20 +326,16 @@ bookingSchema.pre('save', function(next) {
     if (!this.totalPrice) this.totalPrice = price;
     if (!this.sellingPrice) this.sellingPrice = price;
 
-    // Only apply default 10/90 split if Admin/Quotation hasn't set custom creatorCost or targetCreatorPayout
+    // Enforce 10% platform fee / 90% creator payout split for creator marketplace orders
     if (this.fulfillmentType === 'in_house') {
       this.freelancerPayout = 0;
       this.platformFee = Math.max(0, price - (this.expenses || 0));
-    } else if (this.creatorCost !== undefined && this.creatorCost !== null) {
-      this.freelancerPayout = this.creatorCost;
-      this.platformFee = Math.max(0, price - this.creatorCost);
-    } else if (this.targetCreatorPayout !== undefined && this.targetCreatorPayout !== null) {
-      this.freelancerPayout = this.targetCreatorPayout;
-      this.platformFee = Math.max(0, price - this.targetCreatorPayout);
-    } else if (this.isNew || !this.freelancerPayout) {
+    } else {
       const rate = this.commissionRate !== undefined ? this.commissionRate : 10;
+      this.commissionRate = rate;
       this.platformFee = Math.round((price * rate) / 100);
       this.freelancerPayout = Math.max(0, price - this.platformFee);
+      this.targetCreatorPayout = this.freelancerPayout;
     }
 
     this.balanceDue = Math.max(0, price - (this.advancePaid || 0));

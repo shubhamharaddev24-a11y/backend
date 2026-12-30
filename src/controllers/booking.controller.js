@@ -149,13 +149,13 @@ exports.createBooking = asyncHandler(async (req, res, next) => {
     bookingData.title = `${typeLabel} in ${bookingData.eventLocation || 'Thane / Mumbai'}`.slice(0, 150);
   }
 
-  // Calculate commission fees (server-controlled; only admin may override commissionRate)
+  // Enforce flat 10% platform fee / 90% creator payout split (server-controlled)
   const price = Math.max(0, Number(bookingData.totalPrice || bookingData.budget || 0));
-  const rawRate = isAdmin && bookingData.commissionRate !== undefined ? Number(bookingData.commissionRate) : 10;
-  const rate = Number.isFinite(rawRate) ? Math.min(100, Math.max(0, rawRate)) : 10;
+  const rate = 10;
   bookingData.commissionRate = rate;
   bookingData.platformFee = Math.round((price * rate) / 100);
   bookingData.freelancerPayout = Math.max(0, price - bookingData.platformFee);
+  bookingData.targetCreatorPayout = bookingData.freelancerPayout;
 
   // Force clean initial payment & payout ledger (prevents client-side tampering)
   bookingData.advancePaid = 0;
@@ -297,16 +297,30 @@ exports.updateBookingStatus = asyncHandler(async (req, res, next) => {
 // Update booking
 exports.updateBooking = asyncHandler(async (req, res, next) => {
   const safeUpdate = pickAllowed(req.body, BOOKING_ADMIN_UPDATE_FIELDS);
-  const booking = await Booking.findByIdAndUpdate(
-    req.params.id,
-    safeUpdate,
-    { new: true, runValidators: true }
-  ).populate('service', 'name price category')
-   .populate('assignedTo', 'name email');
+  const booking = await Booking.findById(req.params.id);
 
   if (!booking) {
     return next(new ApiError(404, 'Booking not found'));
   }
+
+  Object.assign(booking, safeUpdate);
+  if (safeUpdate.totalPrice !== undefined || safeUpdate.sellingPrice !== undefined || safeUpdate.budget !== undefined) {
+    const updatedPrice = Math.max(0, Number(safeUpdate.sellingPrice ?? safeUpdate.totalPrice ?? safeUpdate.budget ?? 0));
+    booking.sellingPrice = updatedPrice;
+    booking.totalPrice = updatedPrice;
+    booking.budget = updatedPrice;
+  }
+  if (booking.fulfillmentType !== 'in_house') {
+    const price = booking.sellingPrice || booking.totalPrice || booking.budget || 0;
+    booking.commissionRate = 10;
+    booking.platformFee = Math.round((price * 10) / 100);
+    booking.freelancerPayout = Math.max(0, price - booking.platformFee);
+    booking.targetCreatorPayout = booking.freelancerPayout;
+    booking.netMargin = Math.max(0, booking.platformFee - (booking.expenses || 0));
+  }
+  await booking.save();
+  await booking.populate('service', 'name price category');
+  await booking.populate('assignedTo', 'name email');
 
   res.status(200).json(
     ApiResponse.success(booking, 'Booking updated successfully')
@@ -451,8 +465,6 @@ exports.getAvailableOrders = asyncHandler(async (req, res, next) => {
     delete obj.expenses;
     delete obj.netMargin;
     delete obj.sellingPrice;
-    delete obj.platformFee;
-    delete obj.commissionRate;
     obj.contactMasked = true;
     return obj;
   });
@@ -624,13 +636,20 @@ exports.acceptQuotation = asyncHandler(async (req, res, next) => {
   order.assignedTo = quote.provider;
   order.claimedAt = now;
   order.status = 'confirmed';
-  const selling = order.sellingPrice || order.totalPrice || order.budget || quote.quotedPrice;
-  order.sellingPrice = selling;
-  order.totalPrice = selling;
-  order.creatorCost = quote.quotedPrice;
-  order.freelancerPayout = quote.quotedPrice;
-  order.platformFee = Math.max(0, selling - quote.quotedPrice);
-  order.netMargin = Math.max(0, selling - quote.quotedPrice - (order.expenses || 0));
+  const agreedPrice = Number(quote.quotedPrice) || order.sellingPrice || order.totalPrice || order.budget || 0;
+  const rate = 10;
+  const platformFee = Math.round((agreedPrice * rate) / 100);
+  const creatorEarnings = Math.max(0, agreedPrice - platformFee);
+  order.sellingPrice = agreedPrice;
+  order.totalPrice = agreedPrice;
+  order.budget = agreedPrice;
+  order.commissionRate = rate;
+  order.creatorCost = creatorEarnings;
+  order.freelancerPayout = creatorEarnings;
+  order.targetCreatorPayout = creatorEarnings;
+  order.platformFee = platformFee;
+  order.netMargin = Math.max(0, platformFee - (order.expenses || 0));
+  order.balanceDue = Math.max(0, agreedPrice - (order.advancePaid || 0));
   order.creatorPayoutStatus = 'pending';
 
   order.notes.push({
@@ -686,7 +705,9 @@ exports.getMyFreelancerOrders = asyncHandler(async (req, res, next) => {
   orders.forEach(ord => {
     if (ord.claimedBy && ord.claimedBy.toString() === myId) {
       if (ord.status === 'completed') {
-        totalEarnings += (ord.freelancerPayout || ord.budget || 0);
+        const ordPrice = ord.totalPrice || ord.budget || 0;
+        const ordFee = ord.platformFee ?? Math.round(ordPrice * 0.10);
+        totalEarnings += (ord.freelancerPayout ?? Math.max(0, ordPrice - ordFee));
         completedCount++;
       } else if (ord.status === 'claimed' || ord.status === 'confirmed' || ord.status === 'in_progress') {
         activeCount++;
@@ -878,18 +899,14 @@ exports.launchOrderToMarketplace = asyncHandler(async (req, res, next) => {
     booking.advancePercent = Math.min(100, Math.max(0, Number(advancePercent)));
   }
 
-  if (targetCreatorPayout) {
-    booking.targetCreatorPayout = Number(targetCreatorPayout);
-    booking.freelancerPayout = Number(targetCreatorPayout);
-    booking.platformFee = Math.max(0, selling - Number(targetCreatorPayout));
-  } else {
-    const rate = booking.commissionRate !== undefined ? Number(booking.commissionRate) : 10;
-    booking.platformFee = Math.round((selling * rate) / 100);
-    booking.freelancerPayout = Math.max(0, selling - booking.platformFee);
-    booking.targetCreatorPayout = booking.freelancerPayout;
-  }
+  // Enforce flat 10% platform fee / 90% creator payout split
+  const rate = 10;
+  booking.commissionRate = rate;
+  booking.platformFee = Math.round((selling * rate) / 100);
+  booking.freelancerPayout = Math.max(0, selling - booking.platformFee);
+  booking.targetCreatorPayout = booking.freelancerPayout;
 
-  booking.netMargin = Math.max(0, selling - (booking.freelancerPayout || 0) - (booking.expenses || 0));
+  booking.netMargin = Math.max(0, booking.platformFee - (booking.expenses || 0));
   booking.fulfillmentType = 'creator_network';
   booking.creatorPayoutStatus = 'pending';
 
