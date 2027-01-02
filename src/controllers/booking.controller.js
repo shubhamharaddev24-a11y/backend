@@ -31,6 +31,85 @@ const calculateAuthoritativeServicePrice = (service, duration, submittedBudget) 
   return Math.max(basePrice, Math.round(basePrice * (mult(duration) / mult(service.duration))));
 };
 
+const getEntityId = (val) => (val && val._id ? val._id.toString() : val ? val.toString() : '');
+
+const isAdvancePaid = (order) =>
+  Number(order?.advancePaid || 0) > 0 ||
+  ['advance_paid', 'fully_paid'].includes(order?.paymentStatus);
+
+// Anti-disintermediation: hide client contact details from creators until advance payment is verified
+const maskOrderForCreator = (order, viewerId) => {
+  const obj = typeof order.toObject === 'function' ? order.toObject() : { ...order };
+  const winnerId = getEntityId(obj.claimedBy);
+  const isWinner = Boolean(winnerId && winnerId === viewerId);
+  const unlocked = Boolean(isWinner && isAdvancePaid(obj));
+
+  delete obj.internalNotes;
+  if (!unlocked) {
+    delete obj.customerPhone;
+    delete obj.customerEmail;
+    delete obj.notes;
+    delete obj.payments;
+    if (obj.client && typeof obj.client === 'object') {
+      obj.client = { ...obj.client };
+      delete obj.client.email;
+      delete obj.client.phone;
+    }
+    obj.contactMasked = true;
+    obj.contactUnlocked = false;
+  } else {
+    obj.contactMasked = false;
+    obj.contactUnlocked = true;
+  }
+
+  // Creators should only ever see their own quotation, never competitors' prices or contacts
+  obj.quotations = (obj.quotations || []).filter(
+    (q) => getEntityId(q.provider) === viewerId
+  );
+
+  return obj;
+};
+
+// Anti-disintermediation: hide assigned creator contact details from clients until advance payment is verified
+// Competing / unaccepted quoters' phone & email stay masked permanently.
+const maskOrderForClient = (order) => {
+  const obj = typeof order.toObject === 'function' ? order.toObject() : { ...order };
+  const unlocked = Boolean(obj.claimedBy && isAdvancePaid(obj));
+
+  delete obj.internalNotes;
+  delete obj.notes;
+
+  obj.quotations = (obj.quotations || []).map((q) => {
+    const qObj = typeof q.toObject === 'function' ? q.toObject() : { ...q };
+    const allowQuoteContact = qObj.status === 'accepted' && unlocked;
+    if (!allowQuoteContact) {
+      delete qObj.providerEmail;
+      delete qObj.providerPhone;
+      if (qObj.provider && typeof qObj.provider === 'object') {
+        qObj.provider = { ...qObj.provider };
+        delete qObj.provider.email;
+        delete qObj.provider.phone;
+      }
+    }
+    return qObj;
+  });
+
+  if (!unlocked) {
+    if (obj.claimedBy && typeof obj.claimedBy === 'object') {
+      obj.claimedBy = { ...obj.claimedBy };
+      delete obj.claimedBy.email;
+      delete obj.claimedBy.phone;
+    }
+    obj.contactMasked = true;
+    obj.contactUnlocked = false;
+  } else {
+    obj.contactMasked = false;
+    obj.contactUnlocked = true;
+  }
+
+  return obj;
+};
+
 const pickAllowed = (source, allowedKeys) => {
   const result = {};
   for (const key of allowedKeys) {
@@ -506,7 +585,7 @@ exports.claimOrder = asyncHandler(async (req, res, next) => {
       },
       $push: {
         notes: {
-          content: `Order claimed by creator ${req.user.name} (Phone: ${req.user.phone || 'N/A'}, Email: ${req.user.email}).`,
+          content: `Order claimed by creator ${req.user.name}. Waiting for client advance payment to unlock contacts.`,
           addedBy: req.user._id,
           createdAt: now
         }
@@ -519,8 +598,17 @@ exports.claimOrder = asyncHandler(async (req, res, next) => {
     return next(new ApiError(400, 'This order is either already claimed by another creator, expired, or unavailable.'));
   }
 
+  const isAdmin = req.user.role === 'admin';
+  const payload = isAdmin ? order : maskOrderForCreator(order, req.user._id.toString());
+  const unlocked = Boolean(payload.contactUnlocked || isAdmin);
+
   res.status(200).json(
-    ApiResponse.success(order, 'Congratulations! You have claimed this order. Client contact details unlocked.')
+    ApiResponse.success(
+      payload,
+      unlocked
+        ? 'Congratulations! You have claimed this order. Client contact details unlocked.'
+        : 'Order claimed! Client phone & email will unlock automatically once the client pays the advance.'
+    )
   );
 });
 
@@ -590,8 +678,12 @@ exports.submitQuotation = asyncHandler(async (req, res, next) => {
 
   await order.save();
 
+  const quotePayload = req.user.role === 'admin'
+    ? order
+    : maskOrderForCreator(order, req.user._id.toString());
+
   res.status(200).json(
-    ApiResponse.success(order, 'Quotation submitted successfully! The client will review your quote.')
+    ApiResponse.success(quotePayload, 'Quotation submitted successfully! The client will review your quote.')
   );
 });
 
@@ -653,7 +745,7 @@ exports.acceptQuotation = asyncHandler(async (req, res, next) => {
   order.creatorPayoutStatus = 'pending';
 
   order.notes.push({
-    content: `Quotation accepted! Provider ${quote.providerName} confirmed for ₹${quote.quotedPrice.toLocaleString()}. Both contact numbers unlocked.`,
+    content: `Quotation accepted! Provider ${quote.providerName} confirmed for ₹${quote.quotedPrice.toLocaleString()}. Contacts unlock once advance payment is verified.`,
     addedBy: req.user._id,
     createdAt: now
   });
@@ -661,8 +753,16 @@ exports.acceptQuotation = asyncHandler(async (req, res, next) => {
   await order.save();
   await order.populate('claimedBy', 'name email phone avatar skills city');
 
+  const acceptPayload = isAdmin ? order : maskOrderForClient(order);
+  const unlocked = Boolean(isAdmin || acceptPayload.contactUnlocked);
+
   res.status(200).json(
-    ApiResponse.success(order, 'Quotation accepted! Booking confirmed and contact details unlocked.')
+    ApiResponse.success(
+      acceptPayload,
+      unlocked
+        ? 'Quotation accepted! Booking confirmed and contact details unlocked.'
+        : 'Quotation accepted! Complete your advance payment to unlock the creator phone & WhatsApp.'
+    )
   );
 });
 
@@ -679,8 +779,12 @@ exports.getMyClientOrders = asyncHandler(async (req, res, next) => {
     .populate('quotations.provider', 'name email phone avatar skills city')
     .populate('service', 'name price');
 
+  const sanitizedOrders = req.user.role === 'admin'
+    ? orders
+    : orders.map((ord) => maskOrderForClient(ord));
+
   res.status(200).json(
-    ApiResponse.success(orders, 'Client orders retrieved successfully')
+    ApiResponse.success(sanitizedOrders, 'Client orders retrieved successfully')
   );
 });
 
@@ -705,9 +809,12 @@ exports.getMyFreelancerOrders = asyncHandler(async (req, res, next) => {
   orders.forEach(ord => {
     if (ord.claimedBy && ord.claimedBy.toString() === myId) {
       if (ord.status === 'completed') {
-        const ordPrice = ord.totalPrice || ord.budget || 0;
-        const ordFee = ord.platformFee ?? Math.round(ordPrice * 0.10);
-        totalEarnings += (ord.freelancerPayout ?? Math.max(0, ordPrice - ordFee));
+        // Only count real earnings once client payment is verified 100% or payout is settled
+        if (ord.creatorPayoutStatus === 'paid' || ord.paymentStatus === 'fully_paid') {
+          const ordPrice = ord.totalPrice || ord.budget || 0;
+          const ordFee = ord.platformFee ?? Math.round(ordPrice * 0.10);
+          totalEarnings += (ord.freelancerPayout ?? Math.max(0, ordPrice - ordFee));
+        }
         completedCount++;
       } else if (ord.status === 'claimed' || ord.status === 'confirmed' || ord.status === 'in_progress') {
         activeCount++;
@@ -715,27 +822,10 @@ exports.getMyFreelancerOrders = asyncHandler(async (req, res, next) => {
     }
   });
 
-  // Mask client PII, payments, internal notes & competing quotes unless this creator won the order
-  const sanitizedOrders = orders.map(ord => {
-    const obj = ord.toObject();
-    const isWinner = obj.claimedBy && obj.claimedBy.toString() === myId;
-    if (!isWinner) {
-      delete obj.customerPhone;
-      delete obj.customerEmail;
-      delete obj.internalNotes;
-      delete obj.notes;
-      delete obj.payments;
-      if (obj.client && typeof obj.client === 'object') {
-        delete obj.client.email;
-        delete obj.client.phone;
-      }
-      obj.quotations = (obj.quotations || []).filter(
-        q => q.provider && q.provider.toString() === myId
-      );
-      obj.contactMasked = true;
-    }
-    return obj;
-  });
+  // Mask client PII, payments, internal notes & competing quotes unless advance payment is verified
+  const sanitizedOrders = req.user.role === 'admin'
+    ? orders
+    : orders.map((ord) => maskOrderForCreator(ord, myId));
 
   res.status(200).json(
     ApiResponse.success({
@@ -777,9 +867,19 @@ exports.completeOrder = asyncHandler(async (req, res, next) => {
     return next(new ApiError(400, `Cannot complete an order while its status is ${order.status}.`));
   }
 
-  order.status = 'completed';
   const totalOrderVal = order.sellingPrice || order.totalPrice || order.budget || 0;
-  const isClientFullyPaid = order.paymentStatus === 'fully_paid' || (order.advancePaid || 0) >= totalOrderVal;
+  const remainingDue = Math.max(0, totalOrderVal - (order.advancePaid || 0));
+  const isClientFullyPaid = order.paymentStatus === 'fully_paid' || (totalOrderVal > 0 && remainingDue <= 0);
+
+  // SECURITY: Block clients and creators from marking unpaid orders completed (admin may override for offline cash orders)
+  if (!isAdmin && !isClientFullyPaid) {
+    const msg = isClient
+      ? `Please complete full payment (₹${remainingDue.toLocaleString('en-IN')} remaining) before marking this shoot as completed.`
+      : `Awaiting full client payment (₹${remainingDue.toLocaleString('en-IN')} remaining). You can mark this order completed once 100% payment is received.`;
+    return next(new ApiError(400, msg));
+  }
+
+  order.status = 'completed';
 
   if (order.fulfillmentType === 'in_house') {
     order.creatorPayoutStatus = 'not_applicable';
@@ -788,8 +888,10 @@ exports.completeOrder = asyncHandler(async (req, res, next) => {
   }
   order.notes.push({
     content: `Order marked as completed by ${req.user.name} (${req.user.role}).${
-      order.fulfillmentType !== 'in_house' && !isClientFullyPaid
-        ? ' Creator payout is held in escrow until 100% client balance is collected.'
+      order.fulfillmentType !== 'in_house'
+        ? isClientFullyPaid
+          ? ' Creator payout is now eligible for settlement.'
+          : ' Creator payout is held in escrow until 100% client balance is collected.'
         : ''
     }`,
     addedBy: req.user._id,
@@ -798,15 +900,15 @@ exports.completeOrder = asyncHandler(async (req, res, next) => {
 
   await order.save();
 
-  // If claimedBy exists, add payout to user's totalEarnings
-  if (order.claimedBy && order.freelancerPayout > 0) {
-    await User.findByIdAndUpdate(order.claimedBy, {
-      $inc: { totalEarnings: order.freelancerPayout }
-    });
-  }
+  // Note: User.totalEarnings is incremented inside settleCreatorPayout when Admin actually pays out the creator.
 
   res.status(200).json(
-    ApiResponse.success(order, 'Order completed successfully! Payout recorded.')
+    ApiResponse.success(
+      order,
+      isClientFullyPaid
+        ? 'Order completed! Creator payout is now eligible for settlement.'
+        : 'Order completed (admin override). Creator payout held until 100% payment is verified.'
+    )
   );
 });
 
@@ -1218,6 +1320,13 @@ exports.settleCreatorPayout = asyncHandler(async (req, res, next) => {
   });
 
   await booking.save();
+
+  // Record real settled payout inside the creator's cumulative totalEarnings
+  if (booking.claimedBy && payoutAmount > 0) {
+    await User.findByIdAndUpdate(booking.claimedBy, {
+      $inc: { totalEarnings: payoutAmount }
+    });
+  }
 
   if (booking.claimedBy) {
     await booking.populate('claimedBy', 'name email phone payoutDetails');
