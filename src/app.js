@@ -86,8 +86,15 @@ const limiter = rateLimit({
 });
 app.use('/api', limiter);
 
-// Body parsing middleware (capped to prevent JSON memory DoS)
-app.use(express.json({ limit: '2mb' }));
+// Body parsing middleware (capped to prevent JSON memory DoS; keep rawBody for Razorpay webhook HMAC verification)
+app.use(express.json({
+  limit: '2mb',
+  verify: (req, res, buf) => {
+    if (req.originalUrl && req.originalUrl.startsWith('/api/bookings/razorpay/webhook')) {
+      req.rawBody = Buffer.from(buf);
+    }
+  }
+}));
 app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
 // Data sanitization against NoSQL query injection ($gt, $ne, dot notation)

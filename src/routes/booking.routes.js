@@ -1,5 +1,6 @@
 const express = require('express');
 const bookingController = require('../controllers/booking.controller');
+const razorpayController = require('../controllers/razorpay.controller');
 const { validateBooking } = require('../validators/booking.validator');
 const { protect, restrictTo, optionalAuth } = require('../middlewares/auth.middleware');
 const { contactLimiter, paymentLimiter } = require('../middlewares/rateLimit.middleware');
@@ -22,7 +23,12 @@ router.get('/marketplace/my-claimed-orders', protect, bookingController.getMyFre
 router.patch('/marketplace/:id/complete', protect, bookingController.completeOrder);
 router.patch('/marketplace/:id/cancel', protect, bookingController.cancelOrder);
 
-// Payment & Payout Routes (Customer Advance/Balance + Admin Verification & Creator Settlement)
+// Razorpay Webhook (MUST stay above /:id; authenticated via x-razorpay-signature HMAC-SHA256)
+router.post('/razorpay/webhook', razorpayController.handleRazorpayWebhook);
+
+// Payment & Payout Routes (Razorpay Checkout + Manual UPI + Admin Verification & Creator Settlement)
+router.post('/:id/razorpay/order', paymentLimiter, protect, razorpayController.createRazorpayOrder);
+router.post('/:id/razorpay/verify', paymentLimiter, protect, razorpayController.verifyRazorpayPayment);
 router.post('/:id/payments', paymentLimiter, protect, bookingController.submitOrderPayment);
 router.patch('/:id/payments/:paymentId/verify', protect, restrictTo('admin'), bookingController.verifyOrderPayment);
 router.patch('/:id/settle-payout', protect, restrictTo('admin'), bookingController.settleCreatorPayout);
